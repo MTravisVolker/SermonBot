@@ -10,10 +10,12 @@ from pathlib import Path
 from sermonbot import __version__
 from sermonbot.audio import FFmpegError, prepare_archive
 from sermonbot.catalog import list_sermons, search_sermons
+from sermonbot.diff import DiffError, diff_archive, diff_text, load_diff
 from sermonbot.doctor import doctor
 from sermonbot.download import download_url
 from sermonbot.editor_server import serve_editor
 from sermonbot.paths import default_archive, find_sermon_folder
+from sermonbot.report import ReportError, load_report, render_report_markdown, report_archive
 from sermonbot.transcribe import DEFAULT_LANGUAGE, DEFAULT_MODEL, TranscribeError, transcribe_archive
 from sermonbot.transcript import load_corrected, load_machine, working_transcript, write_exports
 
@@ -35,8 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"sermonbot {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    download = commands.add_parser("download", help="Download audio from a YouTube URL or playlist")
-    download.add_argument("url", help="YouTube video or playlist URL")
+    download = commands.add_parser("download", help="Download audio from a YouTube URL, playlist, or channel")
+    download.add_argument("url", help="YouTube video, playlist, channel, or channel tab URL")
     download.add_argument("--cookies", help="Netscape cookies file for yt-dlp, if YouTube asks you to sign in")
     download.add_argument(
         "--cookies-from-browser",
@@ -56,10 +58,15 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe.add_argument("--device", default="auto", help="cuda, cpu, or auto")
     transcribe.add_argument("--compute-type", default=None, help="Override CTranslate2 compute type")
     transcribe.add_argument("--force", action="store_true", help="Replace an existing machine transcript")
+    transcribe.add_argument(
+        "--second-pass",
+        action="store_true",
+        help="Run the same model and settings again and save transcript.machine.pass2.json",
+    )
     archive_arg(transcribe)
 
     process = commands.add_parser("process", help="Download, prepare, and transcribe")
-    process.add_argument("url", help="YouTube video or playlist URL")
+    process.add_argument("url", help="YouTube video, playlist, channel, or channel tab URL")
     process.add_argument("--model", default=DEFAULT_MODEL)
     process.add_argument("--language", default=DEFAULT_LANGUAGE)
     process.add_argument("--device", default="auto")
@@ -67,6 +74,28 @@ def build_parser() -> argparse.ArgumentParser:
     process.add_argument("--cookies", help="Netscape cookies file for yt-dlp")
     process.add_argument("--cookies-from-browser", help="Browser name for yt-dlp cookies")
     archive_arg(process)
+
+    channel = commands.add_parser(
+        "channel",
+        help="Download a channel's videos and live recordings, then prepare and transcribe",
+    )
+    channel.add_argument("url", help="YouTube channel or channel tab URL")
+    channel.add_argument("--model", default=DEFAULT_MODEL)
+    channel.add_argument("--language", default=DEFAULT_LANGUAGE)
+    channel.add_argument("--device", default="auto")
+    channel.add_argument("--compute-type", default=None)
+    channel.add_argument("--cookies", help="Netscape cookies file for yt-dlp")
+    channel.add_argument("--cookies-from-browser", help="Browser name for yt-dlp cookies")
+    archive_arg(channel)
+
+    diff = commands.add_parser("diff", help="Compare the first and second machine transcripts")
+    diff.add_argument("sermon_id", nargs="?", help="YouTube id; omit to diff every sermon that has both passes")
+    archive_arg(diff)
+
+    report = commands.add_parser("report", help="Write or print a sermon analysis report")
+    report.add_argument("sermon_id", nargs="?", help="YouTube id; omit to report every transcribed sermon")
+    report.add_argument("--show", action="store_true", help="Print an existing report without calling the API")
+    archive_arg(report)
 
     editor = commands.add_parser("editor", help="Open the local correction editor")
     editor.add_argument("--host", default="127.0.0.1")
@@ -129,12 +158,18 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
         device=device,
         compute_type=args.compute_type,
         force=args.force,
+        pass_number=2 if getattr(args, "second_pass", False) else 1,
     )
     if not results:
         print("No sermons to transcribe.")
         return 1
+    label = "Second-pass transcribed" if getattr(args, "second_pass", False) else "Transcribed"
     for item in results:
-        print(f"Transcribed {item['id']} with {item['model']} ({item['segments']} segments)")
+        print(f"{label} {item['id']} with {item['model']} ({item['segments']} segments)")
+    if getattr(args, "second_pass", False):
+        diffs = diff_archive(args.archive, args.sermon_id)
+        for item in diffs:
+            print(f"Wrote {item['difference_count']} difference(s) for {item['id']}")
     return 0
 
 
@@ -156,6 +191,57 @@ def cmd_process(args: argparse.Namespace) -> int:
         compute_type=args.compute_type,
     )
     print("Process complete. Start the editor with: sermonbot editor")
+    return 0
+
+
+def cmd_channel(args: argparse.Namespace) -> int:
+    return cmd_process(args)
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    results = diff_archive(args.archive, args.sermon_id)
+    if not results:
+        print("No sermons with both transcription passes.")
+        return 1
+    for item in results:
+        folder = Path(item["folder"])
+        payload = load_diff(folder)
+        print(f"{item['id']}: {item['difference_count']} difference(s)")
+        if payload is not None:
+            print(diff_text(payload), end="")
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    if args.show:
+        if not args.sermon_id:
+            print("Pass a sermon id to show an existing report.", file=sys.stderr)
+            return 1
+        folder = find_sermon_folder(args.archive, args.sermon_id)
+        if folder is None:
+            print(f"No sermon folder for {args.sermon_id}", file=sys.stderr)
+            return 1
+        payload = load_report(folder)
+        if payload is None:
+            print(f"No analysis report for {args.sermon_id}. Run sermonbot report {args.sermon_id}", file=sys.stderr)
+            return 1
+        print(render_report_markdown(payload), end="")
+        return 0
+    results = report_archive(args.archive, args.sermon_id)
+    if not results:
+        print("No transcribed sermons to report.")
+        return 1
+    for item in results:
+        folder = Path(item["folder"])
+        payload = load_report(folder)
+        print(
+            f"Wrote report for {item['id']}: "
+            f"{item['men_language']} men-language note(s), "
+            f"{item['doctrine_claims']} doctrine note(s), "
+            f"{item['rebukes']} rebuke(s)"
+        )
+        if payload is not None and args.sermon_id:
+            print(render_report_markdown(payload), end="")
     return 0
 
 
@@ -214,6 +300,9 @@ def main(argv: list[str] | None = None) -> int:
         "prepare": cmd_prepare,
         "transcribe": cmd_transcribe,
         "process": cmd_process,
+        "channel": cmd_channel,
+        "diff": cmd_diff,
+        "report": cmd_report,
         "editor": cmd_editor,
         "search": cmd_search,
         "list": cmd_list,
@@ -222,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         return handlers[args.command](args)
-    except (FFmpegError, TranscribeError, FileNotFoundError, RuntimeError) as exc:
+    except (FFmpegError, TranscribeError, DiffError, ReportError, FileNotFoundError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except Exception as exc:

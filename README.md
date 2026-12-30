@@ -50,17 +50,23 @@ ffmpeg -version
 
 The default archive folder is `./archive` in the directory where you run the command. Pass `--archive` to put it somewhere else.
 
-Download one video or a playlist. Items already in the archive are skipped, including a single video that is already saved, without contacting YouTube again:
+Download one video, a playlist, or a channel. A channel URL or a Videos/Live tab URL collects regular uploads and live or past-live recordings. Shorts, playlists, and community posts are left out. Items already in the archive are skipped, including a single video that is already saved, without contacting YouTube again:
 
 ```bash
 sermonbot download "https://www.youtube.com/watch?v=VIDEO_ID"
 sermonbot download "https://www.youtube.com/playlist?list=PLAYLIST_ID"
+sermonbot download "https://www.youtube.com/@CHANNEL"
+sermonbot download "https://www.youtube.com/@CHANNEL/videos"
+sermonbot download "https://www.youtube.com/@CHANNEL/streams"
 ```
+
+Channel listing and downloads use yt-dlp’s normal retries and a short pause between requests. A stream that is still live, or not started yet, is left for a later run.
 
 If YouTube asks you to sign in or confirm you are not a bot, pass browser cookies:
 
 ```bash
 sermonbot download "https://www.youtube.com/watch?v=VIDEO_ID" --cookies-from-browser chrome
+sermonbot download "https://www.youtube.com/@CHANNEL" --cookies-from-browser chrome
 ```
 
 Write the playback copy and the 16 kHz mono transcription copy:
@@ -77,11 +83,55 @@ sermonbot transcribe --device cuda
 
 On a machine without a usable GPU, use `--device cpu`. The first transcription downloads the model, which is a few gigabytes.
 
-You can also run the three steps together:
+You can also run the three steps together. `process` and `channel` both download, prepare, and run the first transcription. Sermons already in the archive are skipped at download time; prepare and the first transcription still run for archive items that need them, and skip work that is already done:
 
 ```bash
 sermonbot process "https://www.youtube.com/watch?v=VIDEO_ID"
+sermonbot channel "https://www.youtube.com/@CHANNEL"
+sermonbot process "https://www.youtube.com/@CHANNEL/streams" --cookies-from-browser chrome
 ```
+
+## Second transcription and differences
+
+Run the same model and the same settings a second time. The first machine transcript stays in `transcript.machine.json`. The second pass is saved separately:
+
+```bash
+sermonbot transcribe --second-pass --device cuda
+sermonbot transcribe VIDEO_ID --second-pass
+```
+
+The second pass reuses the model, language, device, compute type, VAD, and word-timestamp settings stored on the first transcript. After the second pass, SermonBot writes a difference list so you can review only the spans that disagree:
+
+```bash
+sermonbot diff VIDEO_ID
+sermonbot editor
+```
+
+Open the sermon in the editor and choose **View pass differences**, or open the difference page at `/sermon/VIDEO_ID/diff`. Timestamps appear when the word timings allow it.
+
+## Analysis reports
+
+Reports call an OpenAI-compatible chat API with a key you already have. Set the key in the environment. The base URL and model name have defaults; the key does not:
+
+```bash
+export SERMONBOT_LLM_API_KEY="your-key"
+export SERMONBOT_LLM_BASE_URL="https://api.openai.com/v1"   # optional
+export SERMONBOT_LLM_MODEL="gpt-4o-mini"                   # optional
+sermonbot report VIDEO_ID
+sermonbot report VIDEO_ID --show
+```
+
+If `SERMONBOT_LLM_API_KEY` is not set, the report command stops with a clear error. The report covers:
+
+- how the teaching speaks about men, including language the model judges hostile or belittling toward men, with quotes
+- claims the model thinks do not align with the Bible, each with the Bible passage the model cites
+- every rebuke or admonishment, who or which group it addresses, and whether the addressee is men, women, both, or unspecified
+
+Quotes that are not in the transcript are dropped. The notes are labeled as model suggestions with quotes. Doctrine notes use the Bible passages the model named as the standard.
+
+Files are written in the sermon folder as `report.analysis.json` and `report.analysis.md`.
+
+## Search and export
 
 Search the catalog by title, date, channel, or transcript text:
 
@@ -127,17 +177,25 @@ archive/
       audio.play.m4a
       audio.asr.flac
       transcript.machine.json
+      transcript.machine.pass2.json
+      transcript.diff.json
+      transcript.diff.txt
       transcript.corrected.json
       transcript.txt
       transcript.srt
+      report.analysis.json
+      report.analysis.md
 ```
 
 - `source.info.json` keeps the title, channel, URL, date, duration, and chapters.
 - `audio.source.*` is the audio YouTube served, kept without a re-encode.
 - `audio.play.m4a` is the copy the editor plays.
 - `audio.asr.flac` is 16 kHz mono, with a mild 80 Hz high-pass and loudness normalization toward -16 LUFS. Whisper uses this file.
-- `transcript.machine.json` is what the model heard, including each word’s start, end, and probability.
+- `transcript.machine.json` is what the model heard on the first pass, including each word’s start, end, and probability.
+- `transcript.machine.pass2.json` is the second transcription of the same audio with the same model and settings.
+- `transcript.diff.json` and `transcript.diff.txt` list only the spans where those two passes disagree.
 - `transcript.corrected.json` appears after you save in the editor. Plain text and SRT are regenerated from this file when it exists.
+- `report.analysis.json` and `report.analysis.md` hold the model-suggested analysis notes.
 
 Keep the source audio and the corrected transcript. The 16 kHz FLAC can be rebuilt from the source with `sermonbot prepare --force`.
 
@@ -147,8 +205,8 @@ Keep the source audio and the corrected transcript. The 16 kHz FLAC can be rebui
 pytest
 ```
 
-The tests cover download skipping, ffmpeg prep, catalog search, editor save behavior, and the doctor checks. They do not download from YouTube or run `large-v3`.
+The tests cover download skipping, channel listing parse from fixtures, ffmpeg prep, catalog search, editor save behavior, the doctor checks, second-pass file layout, transcript diffs, and report writing with a fake API response. They do not download from YouTube, run `large-v3`, or call a live analysis API.
 
-## Not in this first build
+## Not in this build
 
-Speaker labels, channel sync, a custom dictionary, DOCX export, and a hosted app are later work. This build treats each sermon as one speaker.
+Speaker labels, a custom dictionary, DOCX export, and a hosted app are later work. This build treats each sermon as one speaker.

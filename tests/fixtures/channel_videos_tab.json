@@ -1,0 +1,42 @@
+{
+  "_type": "playlist",
+  "id": "UUExampleChurch",
+  "title": "Uploads from Example Church",
+  "channel": "Example Church",
+  "webpage_url": "https://www.youtube.com/@ExampleChurch/videos",
+  "entries": [
+    {
+      "_type": "url",
+      "ie_key": "Youtube",
+      "id": "vidVIDEO001",
+      "title": "Sunday sermon: The Good Shepherd",
+      "url": "https://www.youtube.com/watch?v=vidVIDEO001",
+      "channel": "Example Church",
+      "duration": 2400
+    },
+    {
+      "_type": "url",
+      "ie_key": "Youtube",
+      "id": "shortSKIP01",
+      "title": "60-second clip",
+      "url": "https://www.youtube.com/shorts/shortSKIP01",
+      "channel": "Example Church"
+    },
+    {
+      "_type": "playlist",
+      "ie_key": "YoutubeTab",
+      "id": "PLIgnoreThis",
+      "title": "Sermon series",
+      "url": "https://www.youtube.com/playlist?list=PLIgnoreThis"
+    },
+    {
+      "_type": "url",
+      "ie_key": "Youtube",
+      "id": "vidVIDEO002",
+      "title": "Evening prayer",
+      "url": "https://www.youtube.com/watch?v=vidVIDEO002",
+      "channel": "Example Church",
+      "duration": 1800
+    }
+  ]
+}

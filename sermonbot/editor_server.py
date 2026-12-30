@@ -11,10 +11,13 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from sermonbot.catalog import get_sermon, list_sermons, refresh_from_folder, search_sermons
-from sermonbot.paths import AUDIO_PLAY, SOURCE_INFO, find_sermon_folder, is_video_id
+from sermonbot.diff import load_diff
+from sermonbot.paths import AUDIO_PLAY, REPORT_MD, SOURCE_INFO, find_sermon_folder, is_video_id
+from sermonbot.report import load_report
 from sermonbot.transcript import (
     load_corrected,
     load_machine,
+    load_pass2,
     save_corrected,
     working_transcript,
 )
@@ -49,6 +52,12 @@ def sermon_payload(archive: Path, sermon_id: str) -> dict[str, Any] | None:
         "corrected": corrected,
         "working": working,
         "source": "corrected" if corrected else "machine",
+        "pass2": load_pass2(folder),
+        "diff": load_diff(folder),
+        "report": load_report(folder),
+        "has_pass2": load_pass2(folder) is not None,
+        "has_diff": load_diff(folder) is not None,
+        "has_report": (folder / REPORT_MD).is_file(),
     }
 
 
@@ -91,6 +100,9 @@ class EditorHandler(BaseHTTPRequestHandler):
             return
         if path == "/":
             self._serve_file(WEB_DIR / "index.html", "text/html; charset=utf-8")
+            return
+        if path.startswith("/sermon/") and path.rstrip("/").endswith("/diff"):
+            self._serve_file(WEB_DIR / "diff.html", "text/html; charset=utf-8")
             return
         if path.startswith("/sermon/"):
             self._serve_file(WEB_DIR / "editor.html", "text/html; charset=utf-8")
@@ -154,6 +166,30 @@ class EditorHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "machine transcript not found"}, 404)
                 return
             self._send_json(machine)
+            return
+        if parts[1] == "pass2":
+            folder = find_sermon_folder(self.archive, sermon_id)
+            second = load_pass2(folder) if folder else None
+            if second is None:
+                self._send_json({"error": "second-pass transcript not found"}, 404)
+                return
+            self._send_json(second)
+            return
+        if parts[1] == "diff":
+            folder = find_sermon_folder(self.archive, sermon_id)
+            payload = load_diff(folder) if folder else None
+            if payload is None:
+                self._send_json({"error": "difference list not found"}, 404)
+                return
+            self._send_json(payload)
+            return
+        if parts[1] == "report":
+            folder = find_sermon_folder(self.archive, sermon_id)
+            payload = load_report(folder) if folder else None
+            if payload is None:
+                self._send_json({"error": "analysis report not found"}, 404)
+                return
+            self._send_json(payload)
             return
         self._send_json({"error": "not found"}, 404)
 

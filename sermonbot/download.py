@@ -10,6 +10,12 @@ from typing import Any, Protocol
 from urllib.parse import parse_qs, urlparse
 
 from sermonbot.catalog import get_sermon, refresh_from_folder
+from sermonbot.channel import (
+    channel_listing_urls,
+    is_channel_url,
+    merge_channel_listings,
+    parse_channel_listing,
+)
 from sermonbot.paths import (
     SOURCE_INFO,
     download_archive_path,
@@ -119,12 +125,24 @@ def extract_youtube_id(url: str) -> str | None:
 
 
 def is_playlist_url(url: str) -> bool:
+    if is_channel_url(url):
+        return True
     parsed = urlparse(url)
     query = parse_qs(parsed.query)
     if query.get("list"):
         return True
     path = parsed.path.lower()
     return "/playlist" in path or path.rstrip("/").endswith("/videos")
+
+
+# yt-dlp's documented defaults for retries. Sleep values pace listing and
+# downloads without changing how yt-dlp identifies the client.
+YTDLP_RETRIES = 10
+YTDLP_FRAGMENT_RETRIES = 10
+YTDLP_EXTRACTOR_RETRIES = 3
+YTDLP_SLEEP_REQUESTS = 0.75
+YTDLP_SLEEP_INTERVAL = 1.0
+YTDLP_MAX_SLEEP_INTERVAL = 3.0
 
 
 class YtDlpRunner:
@@ -148,6 +166,10 @@ class YtDlpRunner:
             "quiet": True,
             "no_warnings": False,
             "js_runtimes": js_runtimes,
+            "retries": YTDLP_RETRIES,
+            "fragment_retries": YTDLP_FRAGMENT_RETRIES,
+            "extractor_retries": YTDLP_EXTRACTOR_RETRIES,
+            "sleep_interval_requests": YTDLP_SLEEP_REQUESTS,
         }
         if self.cookies:
             opts["cookiefile"] = self.cookies
@@ -155,7 +177,7 @@ class YtDlpRunner:
             opts["cookiesfrombrowser"] = (self.cookies_from_browser,)
         return opts
 
-    def list_entries(self, url: str) -> list[dict[str, Any]]:
+    def _extract_flat(self, url: str) -> dict[str, Any]:
         import yt_dlp
 
         opts = {
@@ -167,6 +189,38 @@ class YtDlpRunner:
             info = ydl.extract_info(url, download=False)
         if info is None:
             raise RuntimeError(f"Could not read metadata for {url}")
+        return info
+
+    def list_channel_entries(self, url: str) -> list[dict[str, Any]]:
+        listings: list[list[dict[str, Any]]] = []
+        errors: list[str] = []
+        for tab_url in channel_listing_urls(url):
+            try:
+                info = self._extract_flat(tab_url)
+            except Exception as exc:
+                # Some channels have no Live tab. Keep going if the other tab works.
+                if tab_url.endswith("/streams"):
+                    live_url = tab_url[: -len("/streams")] + "/live"
+                    try:
+                        info = self._extract_flat(live_url)
+                    except Exception as live_exc:
+                        errors.append(f"{tab_url}: {exc}; {live_url}: {live_exc}")
+                        continue
+                else:
+                    errors.append(f"{tab_url}: {exc}")
+                    continue
+            tab = "streams" if tab_url.rstrip("/").endswith(("/streams", "/live")) else "videos"
+            listings.append(parse_channel_listing(info, source_tab=tab))
+        merged = merge_channel_listings(*listings)
+        if not merged:
+            detail = "; ".join(errors) if errors else url
+            raise RuntimeError(f"No regular or live videos found at {url}. {detail}")
+        return merged
+
+    def list_entries(self, url: str) -> list[dict[str, Any]]:
+        if is_channel_url(url):
+            return self.list_channel_entries(url)
+        info = self._extract_flat(url)
         entries = info.get("entries")
         if entries is None:
             return [info]
@@ -190,6 +244,8 @@ class YtDlpRunner:
             "writeinfojson": True,
             "quiet": False,
             "noprogress": False,
+            "sleep_interval": YTDLP_SLEEP_INTERVAL,
+            "max_sleep_interval": YTDLP_MAX_SLEEP_INTERVAL,
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)

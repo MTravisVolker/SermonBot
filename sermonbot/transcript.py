@@ -11,6 +11,7 @@ from typing import Any
 
 from sermonbot.paths import (
     CORRECTED_TRANSCRIPT,
+    MACHINE_PASS2_TRANSCRIPT,
     MACHINE_TRANSCRIPT,
     TRANSCRIPT_SRT,
     TRANSCRIPT_TXT,
@@ -41,12 +42,21 @@ def machine_path(folder: Path) -> Path:
     return folder / MACHINE_TRANSCRIPT
 
 
+def pass2_path(folder: Path) -> Path:
+    return folder / MACHINE_PASS2_TRANSCRIPT
+
+
 def corrected_path(folder: Path) -> Path:
     return folder / CORRECTED_TRANSCRIPT
 
 
 def load_machine(folder: Path) -> dict[str, Any] | None:
     path = machine_path(folder)
+    return load_json(path) if path.is_file() else None
+
+
+def load_pass2(folder: Path) -> dict[str, Any] | None:
+    path = pass2_path(folder)
     return load_json(path) if path.is_file() else None
 
 
@@ -138,10 +148,26 @@ def write_exports(folder: Path, transcript: dict[str, Any]) -> None:
 def save_machine(folder: Path, transcript: dict[str, Any]) -> dict[str, Any]:
     rebuilt = rebuild_segment_texts(transcript)
     rebuilt["kind"] = "machine"
+    rebuilt["pass"] = 1
     rebuilt["updated_at"] = utc_now()
     save_json(machine_path(folder), rebuilt)
     if load_corrected(folder) is None:
         write_exports(folder, rebuilt)
+    return rebuilt
+
+
+def save_pass2(folder: Path, transcript: dict[str, Any]) -> dict[str, Any]:
+    machine_file = machine_path(folder)
+    if not machine_file.is_file():
+        raise FileNotFoundError(f"No first machine transcript in {folder}")
+    machine_before = machine_file.read_bytes()
+    rebuilt = rebuild_segment_texts(transcript)
+    rebuilt["kind"] = "machine-pass2"
+    rebuilt["pass"] = 2
+    rebuilt["updated_at"] = utc_now()
+    save_json(pass2_path(folder), rebuilt)
+    if machine_file.read_bytes() != machine_before:
+        raise RuntimeError("First machine transcript changed during second-pass save")
     return rebuilt
 
 
@@ -195,10 +221,13 @@ def build_machine_transcript(
     language_probability: float | None,
     duration: float | None,
     segments: list[dict[str, Any]],
+    settings: dict[str, Any] | None = None,
+    pass_number: int = 1,
 ) -> dict[str, Any]:
     payload = {
         "version": 1,
-        "kind": "machine",
+        "kind": "machine" if pass_number == 1 else "machine-pass2",
+        "pass": pass_number,
         "sermon_id": sermon_id,
         "model": model,
         "language": language,
@@ -207,4 +236,19 @@ def build_machine_transcript(
         "created_at": utc_now(),
         "segments": segments,
     }
+    if settings:
+        payload["settings"] = settings
     return rebuild_segment_texts(payload)
+
+
+def transcription_settings(transcript: dict[str, Any] | None) -> dict[str, Any]:
+    transcript = transcript or {}
+    stored = dict(transcript.get("settings") or {})
+    return {
+        "model": stored.get("model") or transcript.get("model"),
+        "language": stored.get("language") or transcript.get("language"),
+        "device": stored.get("device"),
+        "compute_type": stored.get("compute_type"),
+        "vad_filter": stored.get("vad_filter", True),
+        "word_timestamps": stored.get("word_timestamps", True),
+    }
