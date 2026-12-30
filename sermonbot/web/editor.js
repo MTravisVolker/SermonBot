@@ -1,0 +1,417 @@
+const sermonId = decodeURIComponent(location.pathname.split("/").filter(Boolean).pop() || "");
+const audio = document.getElementById("audio");
+const transcriptEl = document.getElementById("transcript");
+const titleEl = document.getElementById("title");
+const metaEl = document.getElementById("meta");
+const saveStatus = document.getElementById("save-status");
+const speedEl = document.getElementById("speed");
+const confidenceToggle = document.getElementById("confidence-toggle");
+const thresholdEl = document.getElementById("threshold");
+const thresholdValue = document.getElementById("threshold-value");
+const findEl = document.getElementById("find");
+const replaceEl = document.getElementById("replace");
+const matchCaseEl = document.getElementById("match-case");
+const findStatus = document.getElementById("find-status");
+const machinePanel = document.getElementById("machine-panel");
+const machineText = document.getElementById("machine-text");
+
+let sermon = null;
+let working = null;
+let machine = null;
+let dirty = false;
+let saveTimer = null;
+let findIndex = -1;
+let editing = false;
+const AUTOSAVE_MS = 800;
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function allWords() {
+  const words = [];
+  for (const segment of working.segments || []) {
+    for (const word of segment.words || []) {
+      words.push(word);
+    }
+  }
+  return words;
+}
+
+function wordNodes() {
+  return [...transcriptEl.querySelectorAll(".word")];
+}
+
+function flagClass(word) {
+  if (!confidenceToggle.checked || word.edited || word.probability == null) {
+    return "";
+  }
+  const threshold = Number(thresholdEl.value);
+  const probability = Number(word.probability);
+  if (probability >= threshold) {
+    return "";
+  }
+  if (probability < threshold - 0.2) {
+    return "flag-low";
+  }
+  if (probability < threshold - 0.1) {
+    return "flag-mid";
+  }
+  return "flag-high";
+}
+
+function setSaveStatus(text) {
+  saveStatus.textContent = text;
+}
+
+function markDirty() {
+  dirty = true;
+  setSaveStatus("Unsaved changes");
+  scheduleSave();
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveNow().catch((error) => setSaveStatus(`Save failed: ${error.message}`));
+  }, AUTOSAVE_MS);
+}
+
+async function saveNow() {
+  if (!working) {
+    return;
+  }
+  clearTimeout(saveTimer);
+  setSaveStatus("Saving…");
+  const response = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}/corrected`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(working),
+  });
+  const payload = await response.json();
+  if (!response.ok) {
+    throw new Error(payload.error || "Save failed");
+  }
+  working = payload.working || working;
+  dirty = false;
+  if (sermon) {
+    sermon.source = "corrected";
+  }
+  metaEl.textContent = [sermon?.info?.channel, sermon?.info?.upload_date, "corrected transcript"]
+    .filter(Boolean)
+    .join(" · ");
+  setSaveStatus(`Saved ${payload.updated_at || ""}`.trim());
+}
+
+function render() {
+  transcriptEl.replaceChildren();
+  let wordCounter = 0;
+  for (const segment of working.segments || []) {
+    const p = document.createElement("p");
+    p.className = "segment";
+    (segment.words || []).forEach((word, index) => {
+      const span = document.createElement("span");
+      span.className = "word";
+      span.dataset.index = String(wordCounter);
+      span.dataset.segment = String(segment.id ?? "");
+      span.dataset.word = String(index);
+      span.textContent = word.word;
+      const flag = flagClass(word);
+      if (flag) {
+        span.classList.add(flag);
+      }
+      if (word.edited) {
+        span.classList.add("edited");
+      }
+      span.addEventListener("click", () => playFromWord(word, span));
+      span.addEventListener("dblclick", (event) => {
+        event.preventDefault();
+        beginEdit(span, word);
+      });
+      p.append(span, document.createTextNode(" "));
+      wordCounter += 1;
+    });
+    transcriptEl.append(p);
+  }
+}
+
+function playFromWord(word, span) {
+  if (editing) {
+    return;
+  }
+  audio.currentTime = Number(word.start) || 0;
+  audio.play().catch(() => {});
+  highlightActive(span);
+}
+
+function highlightActive(activeSpan) {
+  for (const node of wordNodes()) {
+    node.classList.toggle("active", node === activeSpan);
+  }
+}
+
+function currentWordNode(time) {
+  const words = allWords();
+  const nodes = wordNodes();
+  for (let i = 0; i < words.length; i += 1) {
+    const start = Number(words[i].start) || 0;
+    const end = Number(words[i].end) || start;
+    if (time >= start && time < end) {
+      return nodes[i];
+    }
+  }
+  return null;
+}
+
+function beginEdit(span, word) {
+  if (editing) {
+    return;
+  }
+  editing = true;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.value = word.word;
+  span.replaceChildren(input);
+  input.focus();
+  input.select();
+
+  const finish = (commit) => {
+    if (!editing) {
+      return;
+    }
+    editing = false;
+    const next = input.value.trim();
+    if (commit && next && next !== word.word) {
+      word.word = next;
+      word.edited = true;
+      delete word.probability;
+      markDirty();
+    }
+    render();
+  };
+
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener("blur", () => finish(true));
+}
+
+function nextFlagged() {
+  const words = allWords();
+  const nodes = wordNodes();
+  const threshold = Number(thresholdEl.value);
+  const active = nodes.findIndex((node) => node.classList.contains("active"));
+  for (let step = 1; step <= words.length; step += 1) {
+    const index = (active + step + words.length) % words.length;
+    const word = words[index];
+    if (!word.edited && word.probability != null && Number(word.probability) < threshold) {
+      playFromWord(word, nodes[index]);
+      nodes[index].scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
+  }
+}
+
+function haystack(value) {
+  return matchCaseEl.checked ? value : value.toLowerCase();
+}
+
+function findMatches() {
+  const needle = haystack(findEl.value);
+  if (!needle) {
+    return [];
+  }
+  return allWords()
+    .map((word, index) => ({ word, index }))
+    .filter(({ word }) => haystack(word.word).includes(needle));
+}
+
+function paintMatches(matches, current) {
+  const nodes = wordNodes();
+  nodes.forEach((node) => node.classList.remove("match"));
+  for (const match of matches) {
+    nodes[match.index]?.classList.add("match");
+  }
+  if (current >= 0 && matches[current]) {
+    const node = nodes[matches[current].index];
+    node?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+}
+
+function findNext() {
+  const matches = findMatches();
+  if (!matches.length) {
+    findIndex = -1;
+    paintMatches([], -1);
+    findStatus.textContent = findEl.value ? "No matches" : "";
+    return;
+  }
+  findIndex = (findIndex + 1) % matches.length;
+  paintMatches(matches, findIndex);
+  findStatus.textContent = `${findIndex + 1} of ${matches.length}`;
+}
+
+function replaceCurrent() {
+  const matches = findMatches();
+  if (!matches.length) {
+    findStatus.textContent = "No matches";
+    return;
+  }
+  if (findIndex < 0) {
+    findIndex = 0;
+  }
+  const match = matches[findIndex];
+  applyReplace(match.word, findEl.value, replaceEl.value);
+  markDirty();
+  render();
+  findNext();
+}
+
+function applyReplace(word, findValue, replaceValue) {
+  const source = word.word;
+  const next = matchCaseEl.checked
+    ? source.split(findValue).join(replaceValue)
+    : source.replace(new RegExp(escapeRegExp(findValue), "ig"), replaceValue);
+  if (next !== source) {
+    word.word = next;
+    word.edited = true;
+    delete word.probability;
+  }
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function replaceAll() {
+  const needle = findEl.value;
+  if (!needle) {
+    return;
+  }
+  let count = 0;
+  for (const word of allWords()) {
+    const before = word.word;
+    applyReplace(word, needle, replaceEl.value);
+    if (word.word !== before) {
+      count += 1;
+    }
+  }
+  if (count) {
+    markDirty();
+    render();
+  }
+  findStatus.textContent = count ? `Replaced ${count}` : "No matches";
+}
+
+function showMachine() {
+  machinePanel.classList.remove("hidden");
+  const lines = (machine.segments || []).map((segment) => {
+    const words = (segment.words || [])
+      .map((word) => {
+        const score = word.probability == null ? "" : ` (${Number(word.probability).toFixed(2)})`;
+        return `${word.word}${score}`;
+      })
+      .join(" ");
+    return words || segment.text || "";
+  });
+  machineText.textContent = lines.join("\n\n");
+}
+
+async function load() {
+  const response = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}`);
+  const payload = await response.json();
+  if (!response.ok) {
+    titleEl.textContent = payload.error || "Could not load sermon";
+    return;
+  }
+  sermon = payload;
+  machine = payload.machine;
+  working = clone(payload.working || payload.machine);
+  if (!working) {
+    titleEl.textContent = payload.info?.title || sermonId;
+    transcriptEl.textContent = "This sermon does not have a transcript yet.";
+    setSaveStatus("No transcript");
+    return;
+  }
+  titleEl.textContent = payload.info?.title || sermonId;
+  metaEl.textContent = [payload.info?.channel, payload.info?.upload_date, payload.source === "corrected" ? "corrected transcript" : "machine transcript"]
+    .filter(Boolean)
+    .join(" · ");
+  if (payload.has_audio) {
+    audio.src = `/api/sermons/${encodeURIComponent(sermonId)}/audio`;
+  }
+  document.title = titleEl.textContent;
+  render();
+  setSaveStatus(payload.source === "corrected" ? "Loaded corrected transcript" : "Loaded machine transcript");
+}
+
+speedEl.addEventListener("change", () => {
+  audio.playbackRate = Number(speedEl.value);
+});
+confidenceToggle.addEventListener("change", render);
+thresholdEl.addEventListener("input", () => {
+  thresholdValue.textContent = Number(thresholdEl.value).toFixed(2);
+  render();
+});
+document.getElementById("next-flag").addEventListener("click", nextFlagged);
+document.getElementById("save-now").addEventListener("click", () => {
+  saveNow().catch((error) => setSaveStatus(`Save failed: ${error.message}`));
+});
+document.getElementById("show-machine").addEventListener("click", showMachine);
+document.getElementById("close-machine").addEventListener("click", () => machinePanel.classList.add("hidden"));
+document.getElementById("find-next").addEventListener("click", findNext);
+document.getElementById("replace-one").addEventListener("click", replaceCurrent);
+document.getElementById("replace-all").addEventListener("click", replaceAll);
+
+audio.addEventListener("timeupdate", () => {
+  const node = currentWordNode(audio.currentTime);
+  if (node) {
+    highlightActive(node);
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  const tag = (event.target && event.target.tagName) || "";
+  if (editing || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      saveNow().catch((error) => setSaveStatus(`Save failed: ${error.message}`));
+    }
+    return;
+  }
+  if (event.code === "Space") {
+    event.preventDefault();
+    if (audio.paused) {
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  } else if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    audio.currentTime = Math.max(0, audio.currentTime - 3);
+  } else if (event.key.toLowerCase() === "n") {
+    nextFlagged();
+  } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    saveNow().catch((error) => setSaveStatus(`Save failed: ${error.message}`));
+  }
+});
+
+window.addEventListener("beforeunload", (event) => {
+  if (!dirty) {
+    return;
+  }
+  event.preventDefault();
+  event.returnValue = "";
+});
+
+load().catch((error) => {
+  titleEl.textContent = "Could not load sermon";
+  setSaveStatus(error.message);
+});

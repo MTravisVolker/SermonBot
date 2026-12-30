@@ -1,0 +1,275 @@
+"""Local browser editor for correcting sermon transcripts."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import posixpath
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+from sermonbot.catalog import get_sermon, list_sermons, refresh_from_folder, search_sermons
+from sermonbot.paths import AUDIO_PLAY, SOURCE_INFO, find_sermon_folder, is_video_id
+from sermonbot.transcript import (
+    load_corrected,
+    load_machine,
+    save_corrected,
+    working_transcript,
+)
+
+WEB_DIR = Path(__file__).parent / "web"
+
+
+def _json_bytes(payload: Any, status: int = 200) -> tuple[int, bytes, str]:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return status, body, "application/json; charset=utf-8"
+
+
+def sermon_payload(archive: Path, sermon_id: str) -> dict[str, Any] | None:
+    folder = find_sermon_folder(archive, sermon_id)
+    row = get_sermon(archive, sermon_id)
+    if folder is None:
+        return None
+    info = {}
+    info_path = folder / SOURCE_INFO
+    if info_path.is_file():
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+    machine = load_machine(folder)
+    corrected = load_corrected(folder)
+    working = corrected or machine
+    return {
+        "id": sermon_id,
+        "folder": str(folder),
+        "catalog": row,
+        "info": info,
+        "has_audio": (folder / AUDIO_PLAY).is_file(),
+        "machine": machine,
+        "corrected": corrected,
+        "working": working,
+        "source": "corrected" if corrected else "machine",
+    }
+
+
+class EditorHandler(BaseHTTPRequestHandler):
+    archive: Path
+
+    def log_message(self, format: str, *args: Any) -> None:
+        sys_stderr = __import__("sys").stderr
+        sys_stderr.write("%s - %s\n" % (self.address_string(), format % args))
+
+    def _send(self, status: int, body: bytes, content_type: str, extra: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if extra:
+            for key, value in extra.items():
+                self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _send_json(self, payload: Any, status: int = 200) -> None:
+        code, body, content_type = _json_bytes(payload, status)
+        self._send(code, body, content_type)
+
+    def _read_json(self) -> Any:
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        return json.loads(raw.decode("utf-8") or "{}")
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self.do_GET()
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        if path == "/favicon.ico":
+            self._send(204, b"", "image/x-icon")
+            return
+        if path == "/":
+            self._serve_file(WEB_DIR / "index.html", "text/html; charset=utf-8")
+            return
+        if path.startswith("/sermon/"):
+            self._serve_file(WEB_DIR / "editor.html", "text/html; charset=utf-8")
+            return
+        if path.startswith("/static/"):
+            relative = posixpath.normpath(path[len("/static/") :]).lstrip("/")
+            if relative.startswith(".."):
+                self._send_json({"error": "invalid path"}, 400)
+                return
+            target = (WEB_DIR / relative).resolve()
+            if WEB_DIR.resolve() not in target.parents and target != WEB_DIR.resolve():
+                self._send_json({"error": "invalid path"}, 400)
+                return
+            self._serve_file(target)
+            return
+        if path == "/api/sermons":
+            query = parse_qs(parsed.query).get("q", [""])[0]
+            rows = search_sermons(self.archive, query) if query else list_sermons(self.archive)
+            self._send_json({"sermons": rows, "query": query})
+            return
+        if path.startswith("/api/sermons/"):
+            self._handle_sermon_get(path)
+            return
+        self._send_json({"error": "not found"}, 404)
+
+    def do_PUT(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        prefix = "/api/sermons/"
+        suffix = "/corrected"
+        if path.startswith(prefix) and path.endswith(suffix):
+            sermon_id = path[len(prefix) : -len(suffix)]
+            self._save_corrected(sermon_id)
+            return
+        self._send_json({"error": "not found"}, 404)
+
+    def do_POST(self) -> None:  # noqa: N802
+        self.do_PUT()
+
+    def _handle_sermon_get(self, path: str) -> None:
+        rest = path[len("/api/sermons/") :]
+        parts = [part for part in rest.split("/") if part]
+        if not parts or not is_video_id(parts[0]):
+            self._send_json({"error": "invalid sermon id"}, 400)
+            return
+        sermon_id = parts[0]
+        if len(parts) == 1:
+            payload = sermon_payload(self.archive, sermon_id)
+            if payload is None:
+                self._send_json({"error": "sermon not found"}, 404)
+                return
+            self._send_json(payload)
+            return
+        if parts[1] == "audio":
+            self._serve_audio(sermon_id)
+            return
+        if parts[1] == "machine":
+            folder = find_sermon_folder(self.archive, sermon_id)
+            machine = load_machine(folder) if folder else None
+            if machine is None:
+                self._send_json({"error": "machine transcript not found"}, 404)
+                return
+            self._send_json(machine)
+            return
+        self._send_json({"error": "not found"}, 404)
+
+    def _save_corrected(self, sermon_id: str) -> None:
+        if not is_video_id(sermon_id):
+            self._send_json({"error": "invalid sermon id"}, 400)
+            return
+        folder = find_sermon_folder(self.archive, sermon_id)
+        if folder is None:
+            self._send_json({"error": "sermon not found"}, 404)
+            return
+        if load_machine(folder) is None:
+            self._send_json({"error": "machine transcript is required before saving corrections"}, 400)
+            return
+        try:
+            payload = self._read_json()
+            saved = save_corrected(folder, payload)
+        except (json.JSONDecodeError, FileNotFoundError, RuntimeError, ValueError) as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        info = {}
+        info_path = folder / SOURCE_INFO
+        if info_path.is_file():
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+        refresh_from_folder(
+            self.archive,
+            sermon_id,
+            folder,
+            title=info.get("title"),
+            channel=info.get("channel"),
+            url=info.get("url"),
+            upload_date=info.get("upload_date"),
+            duration=info.get("duration"),
+            status="corrected",
+            has_corrected=True,
+        )
+        working = working_transcript(folder)
+        self._send_json(
+            {
+                "ok": True,
+                "source": "corrected",
+                "updated_at": saved.get("updated_at"),
+                "working": working,
+            }
+        )
+
+    def _serve_file(self, path: Path, content_type: str | None = None) -> None:
+        if not path.is_file():
+            self._send_json({"error": "not found"}, 404)
+            return
+        data = path.read_bytes()
+        guessed = content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        self._send(200, data, guessed)
+
+    def _serve_audio(self, sermon_id: str) -> None:
+        folder = find_sermon_folder(self.archive, sermon_id)
+        if folder is None:
+            self._send_json({"error": "sermon not found"}, 404)
+            return
+        audio = folder / AUDIO_PLAY
+        if not audio.is_file():
+            self._send_json({"error": "playback audio not found"}, 404)
+            return
+        data = audio.read_bytes()
+        size = len(data)
+        range_header = self.headers.get("Range")
+        content_type = "audio/mp4"
+        if range_header and range_header.startswith("bytes="):
+            spec = range_header.split("=", 1)[1]
+            start_s, _, end_s = spec.partition("-")
+            start = int(start_s) if start_s else 0
+            end = int(end_s) if end_s else size - 1
+            start = max(0, start)
+            end = min(size - 1, end)
+            if start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            chunk = data[start : end + 1]
+            self.send_response(206)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Content-Length", str(len(chunk)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(chunk)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+
+def make_server(archive: Path, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    archive = Path(archive)
+
+    class BoundHandler(EditorHandler):
+        pass
+
+    BoundHandler.archive = archive
+    return ThreadingHTTPServer((host, port), BoundHandler)
+
+
+def serve_editor(archive: Path, host: str = "127.0.0.1", port: int = 8765) -> None:
+    server = make_server(archive, host=host, port=port)
+    bound_host, bound_port = server.server_address[:2]
+    print(f"Sermon editor: http://{bound_host}:{bound_port}/")
+    print("Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nEditor stopped.")
+    finally:
+        server.server_close()

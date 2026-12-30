@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from sermonbot.catalog import get_sermon, search_sermons
+from sermonbot.editor_server import make_server
+from sermonbot.paths import CORRECTED_TRANSCRIPT, MACHINE_TRANSCRIPT, TRANSCRIPT_SRT, TRANSCRIPT_TXT
+from sermonbot.transcript import load_corrected, load_machine
+from tests.conftest import add_sermon
+
+
+def start_server(archive: Path):
+    server = make_server(archive, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    return server, f"http://{host}:{port}"
+
+
+def fetch(url: str, data: bytes | None = None, method: str | None = None, headers: dict | None = None):
+    request = Request(url, data=data, method=method, headers=headers or {})
+    with urlopen(request) as response:
+        body = response.read()
+        return response.status, response.headers, body
+
+
+def test_editor_save_keeps_machine_transcript_and_writes_exports(archive: Path) -> None:
+    folder = add_sermon(archive, with_audio=True, with_transcript=True)
+    machine_before = (folder / MACHINE_TRANSCRIPT).read_bytes()
+    server, base = start_server(archive)
+    try:
+        status, _, body = fetch(f"{base}/api/sermons/dQw4w9WgXcQ")
+        assert status == 200
+        payload = json.loads(body)
+        assert payload["source"] == "machine"
+        working = payload["working"]
+        working["segments"][0]["words"][2]["word"] = "Peace"
+        working["segments"][0]["words"][2]["edited"] = True
+
+        status, _, body = fetch(
+            f"{base}/api/sermons/dQw4w9WgXcQ/corrected",
+            data=json.dumps(working).encode("utf-8"),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        saved = json.loads(body)
+        assert saved["ok"] is True
+
+        assert (folder / MACHINE_TRANSCRIPT).read_bytes() == machine_before
+        corrected = load_corrected(folder)
+        assert corrected is not None
+        assert corrected["segments"][0]["words"][2]["word"] == "Peace"
+        assert "probability" not in corrected["segments"][0]["words"][2]
+        machine = load_machine(folder)
+        assert machine["segments"][0]["words"][2]["word"] == "peace"
+        assert machine["segments"][0]["words"][2]["probability"] == 0.62
+
+        txt = (folder / TRANSCRIPT_TXT).read_text(encoding="utf-8")
+        srt = (folder / TRANSCRIPT_SRT).read_text(encoding="utf-8")
+        assert "Peace" in txt
+        assert "Peace" in srt
+        assert "-->" in srt
+        assert (folder / CORRECTED_TRANSCRIPT).is_file()
+
+        row = get_sermon(archive, "dQw4w9WgXcQ")
+        assert row["status"] == "corrected"
+        assert row["has_corrected"] == 1
+        assert search_sermons(archive, "Peace")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_editor_search_and_audio_range(archive: Path) -> None:
+    add_sermon(archive, title="Morning Psalm", with_audio=True, with_transcript=True)
+    server, base = start_server(archive)
+    try:
+        status, _, body = fetch(f"{base}/api/sermons?q=Psalm")
+        assert status == 200
+        payload = json.loads(body)
+        assert payload["sermons"][0]["title"] == "Morning Psalm"
+
+        status, headers, body = fetch(
+            f"{base}/api/sermons/dQw4w9WgXcQ/audio",
+            headers={"Range": "bytes=0-15"},
+        )
+        assert status == 206
+        assert headers.get("Accept-Ranges") == "bytes"
+        assert len(body) == 16
+
+        status, _, html = fetch(f"{base}/sermon/dQw4w9WgXcQ")
+        assert status == 200
+        assert b"Confidence highlighting" in html
+
+        status, _, _ = fetch(f"{base}/favicon.ico")
+        assert status == 204
+    finally:
+        server.shutdown()
+        server.server_close()

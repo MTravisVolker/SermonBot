@@ -1,0 +1,132 @@
+:root {
+  --bg: #f6f1e8;
+  --ink: #1f1a14;
+  --muted: #6d6458;
+  --card: #fffdf8;
+  --line: #e2d8c8;
+  --accent: #8a3b12;
+  --play: #1d4e89;
+  --flag-low: #f4c7a1;
+  --flag-mid: #f7ddb0;
+  --flag-high: #f3ebc8;
+  --edited: #dcead8;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.5;
+}
+a { color: var(--accent); }
+.topbar, .search-row, .player-panel, .find-panel, .transcript, .sermon-list, .status, .machine-panel {
+  width: min(980px, calc(100% - 2rem));
+  margin-left: auto;
+  margin-right: auto;
+}
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.5rem 0 0.5rem;
+}
+.eyebrow { margin: 0; text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.75rem; color: var(--muted); font-family: ui-sans-serif, system-ui, sans-serif; }
+h1 { margin: 0.15rem 0; font-size: 1.8rem; }
+.hint, .status { color: var(--muted); font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.92rem; }
+.search-row, .find-panel, .player-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+input[type="search"], input[type="text"], select, button {
+  font: inherit;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+input[type="search"], input[type="text"], select {
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 8px;
+  padding: 0.45rem 0.65rem;
+}
+input[type="search"] { flex: 1; min-width: 16rem; }
+button {
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 8px;
+  padding: 0.45rem 0.75rem;
+  cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+.sermon-list { list-style: none; padding: 0 0 2rem; }
+.sermon-list li {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 0.7rem 0;
+}
+.sermon-list a {
+  display: block;
+  padding: 0.9rem 1rem;
+  color: inherit;
+  text-decoration: none;
+}
+.sermon-list .meta { color: var(--muted); font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.88rem; }
+.player-panel, .find-panel {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.9rem 1rem;
+  margin-top: 0.8rem;
+}
+audio { width: 100%; }
+.player-controls { margin-top: 0.7rem; }
+.toggle { display: flex; gap: 0.35rem; align-items: center; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.92rem; }
+.transcript {
+  margin-top: 1rem;
+  margin-bottom: 3rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 1.2rem 1.3rem 2rem;
+  font-size: 1.28rem;
+  line-height: 1.9;
+}
+.segment { margin: 0 0 1rem; }
+.word {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 0 0.12rem;
+}
+.word:hover { background: #efe4d2; }
+.word.active { background: #d5e4f5; box-shadow: inset 0 -2px 0 var(--play); }
+.word.edited { background: var(--edited); }
+.word.flag-low { background: var(--flag-low); }
+.word.flag-mid { background: var(--flag-mid); }
+.word.flag-high { background: var(--flag-high); }
+.word.match { outline: 2px solid var(--accent); }
+.word input {
+  font: inherit;
+  width: 8rem;
+  max-width: 40vw;
+}
+.save-state { font-family: ui-sans-serif, system-ui, sans-serif; color: var(--muted); align-self: center; }
+.machine-panel {
+  position: sticky;
+  bottom: 0;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px 12px 0 0;
+  padding: 1rem;
+  max-height: 40vh;
+  overflow: auto;
+}
+.machine-head { display: flex; justify-content: space-between; align-items: center; }
+.machine-text { white-space: pre-wrap; }
+.hidden { display: none; }
+@media (max-width: 700px) {
+  h1 { font-size: 1.4rem; }
+  .transcript { font-size: 1.1rem; }
+}
