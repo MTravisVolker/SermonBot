@@ -89,7 +89,7 @@ On the video list:
 5. For each video, set a start time and an end time if the recording has extra audio around the sermon. Times can be seconds, `mm:ss`, or `hh:mm:ss`. Leave start empty to keep the beginning. Leave end empty to keep the end of the recording.
 6. Choose **Save selection** to keep the checks and trim times for a later run, or **Download selected** to download only the checked videos.
 
-Date filters use a date from the listing when YouTube provides one. If a listed video has no date, a saved sermon's archive date is used when that video is already downloaded. Videos with no date are hidden while a date range is set.
+Date filters use the date shown on each row. Listing dates are approximate. Downloaded videos use the archive date from `source.info.json`. Videos with no date are hidden while a date range is set.
 
 The original downloaded audio stays in `audio.source.*`. Prepare writes a separate `audio.sermon.wav` for the trim range, then builds the playback copy and the transcription copy from that range. Transcription uses the prepared transcription copy, so it follows the same trim.
 

@@ -42,6 +42,67 @@ def test_listed_upload_date_reads_listing_dates_and_timestamps() -> None:
     assert listed_upload_date({}) is None
 
 
+class LiveTimestampListingRunner:
+    def __init__(self) -> None:
+        self.downloads: list[str] = []
+
+    def list_entries(self, url: str) -> list[dict]:
+        return [
+            {
+                "id": "livePAST001",
+                "title": "Sunday live service",
+                "url": "https://www.youtube.com/watch?v=livePAST001",
+                "channel": "Example Church",
+                "duration": 3600,
+                "live_status": "was_live",
+                "source_tab": "streams",
+                "timestamp": 1773619200,
+            }
+        ]
+
+    def download_audio(self, url: str, dest_dir: Path) -> tuple[Path, dict]:
+        raise AssertionError("listing videos must not download audio")
+
+
+class DifferingDateListingRunner(ListingOnlyRunner):
+    def list_entries(self, url: str) -> list[dict]:
+        entries = super().list_entries(url)
+        for entry in entries:
+            if entry.get("id") == "dQw4w9WgXcQ":
+                entry["upload_date"] = "20260320"
+                entry["timestamp"] = 1773964800
+        return entries
+
+
+def test_listed_live_recording_with_timestamp_gets_upload_date(archive: Path) -> None:
+    runner = LiveTimestampListingRunner()
+    videos = list_available_videos(
+        "https://www.youtube.com/@ExampleChurch/streams",
+        archive,
+        runner=runner,
+    )
+    assert len(videos) == 1
+    assert videos[0]["id"] == "livePAST001"
+    assert videos[0]["live_status"] == "was_live"
+    assert videos[0]["upload_date"] == "2026-03-16"
+    assert runner.downloads == []
+
+
+def test_downloaded_video_uses_exact_archive_date(archive: Path) -> None:
+    add_sermon(archive, video_id="dQw4w9WgXcQ", upload_date="2026-03-15")
+    runner = DifferingDateListingRunner()
+    videos = list_available_videos(
+        "https://www.youtube.com/playlist?list=PLtest",
+        archive,
+        runner=runner,
+    )
+    by_id = {item["id"]: item for item in videos}
+    assert by_id["dQw4w9WgXcQ"]["upload_date"] == "2026-03-15"
+    assert by_id["dQw4w9WgXcQ"]["already_downloaded"] is True
+    assert by_id["abcdefghijk"]["upload_date"] == "2026-03-16"
+    assert runner.downloads == []
+
+
 def test_list_playlist_videos_without_download(archive: Path) -> None:
     runner = ListingOnlyRunner()
     videos = list_available_videos(
@@ -51,6 +112,8 @@ def test_list_playlist_videos_without_download(archive: Path) -> None:
     )
     assert [item["id"] for item in videos] == ["dQw4w9WgXcQ", "abcdefghijk"]
     assert all(item["selected"] is True for item in videos)
+    assert videos[0]["upload_date"] == "2026-03-15"
+    assert videos[1]["upload_date"] == "2026-03-16"
     assert runner.downloads == []
 
 
@@ -63,6 +126,7 @@ def test_list_channel_videos_and_live_recordings_without_download(archive: Path)
     )
     assert [item["id"] for item in videos] == ["vidVIDEO001", "vidVIDEO002", "livePAST001"]
     assert videos[2]["live_status"] == "was_live"
+    assert videos[2]["upload_date"] == "2026-03-16"
     assert runner.downloads == []
 
 

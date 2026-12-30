@@ -13,7 +13,8 @@
       "url": "https://www.youtube.com/watch?v=livePAST001",
       "channel": "Example Church",
       "duration": 3600,
-      "live_status": "was_live"
+      "live_status": "was_live",
+      "timestamp": 1773619200
     },
     {
       "_type": "url",

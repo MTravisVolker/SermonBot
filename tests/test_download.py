@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 from pathlib import Path
 
 from sermonbot.download import YtDlpRunner, already_downloaded, detect_js_runtimes, download_url
@@ -61,6 +63,37 @@ class ListingRunner(FakeRunner):
 def test_detect_js_runtimes_enables_node(monkeypatch) -> None:
     monkeypatch.setattr("sermonbot.download.shutil.which", lambda name: "C:\\node.exe" if name == "node" else None)
     assert detect_js_runtimes() == {"node": {}}
+
+
+def test_listing_extract_requests_approximate_dates(monkeypatch) -> None:
+    captured: dict = {}
+
+    class FakeYoutubeDL:
+        def __init__(self, opts):
+            captured["opts"] = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            captured["url"] = url
+            captured["download"] = download
+            return {"id": "UUExampleChurch", "entries": []}
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYoutubeDL))
+    monkeypatch.setattr(
+        "sermonbot.download.shutil.which",
+        lambda name: "/usr/bin/node" if name == "node" else None,
+    )
+    YtDlpRunner()._extract_flat("https://www.youtube.com/@ExampleChurch/videos")
+    opts = captured["opts"]
+    assert opts["extract_flat"] == "in_playlist"
+    assert opts["skip_download"] is True
+    assert captured["download"] is False
+    assert opts["extractor_args"]["youtubetab"]["approximate_date"] == [""]
 
 
 def test_ytdlp_runner_requires_js_runtime(monkeypatch) -> None:
