@@ -6,11 +6,13 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from sermonbot.catalog import refresh_from_folder
 from sermonbot.paths import (
     AUDIO_ASR,
     AUDIO_PLAY,
+    PREPARE_INPUT,
     SOURCE_INFO,
     find_sermon_folder,
     sermons_root,
@@ -85,17 +87,34 @@ def audio_stream(path: Path) -> dict:
     raise FFmpegError(f"No audio stream in {path}")
 
 
-def prepare_folder(folder: Path, *, force: bool = False) -> dict[str, Path]:
+def _prepare_input_record(folder: Path) -> dict:
+    path = folder / PREPARE_INPUT
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def prepare_folder(folder: Path, *, force: bool = False) -> dict[str, Any]:
+    from sermonbot.trim import audio_duration, prepare_input_path
+
     source = source_audio_path(folder)
     if source is None:
         raise FileNotFoundError(f"No source audio in {folder}")
+    prepared_from = prepare_input_path(folder, force=force)
     play = folder / AUDIO_PLAY
     asr = folder / AUDIO_ASR
-    if force or not play.is_file():
+    previous = _prepare_input_record(folder)
+    input_changed = previous.get("file") != prepared_from.name
+    rebuild = force or input_changed
+    if rebuild or not play.is_file():
         run_ffmpeg(
             [
                 "-i",
-                str(source),
+                str(prepared_from),
                 "-vn",
                 "-c:a",
                 "aac",
@@ -104,11 +123,11 @@ def prepare_folder(folder: Path, *, force: bool = False) -> dict[str, Path]:
                 str(play),
             ]
         )
-    if force or not asr.is_file():
+    if rebuild or not asr.is_file():
         run_ffmpeg(
             [
                 "-i",
-                str(source),
+                str(prepared_from),
                 "-vn",
                 "-ac",
                 "1",
@@ -121,7 +140,15 @@ def prepare_folder(folder: Path, *, force: bool = False) -> dict[str, Path]:
                 str(asr),
             ]
         )
-    return {"source": source, "play": play, "asr": asr}
+    (folder / PREPARE_INPUT).write_text(
+        json.dumps({"file": prepared_from.name}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    outputs = {"source": source, "play": play, "asr": asr, "input": prepared_from}
+    duration = audio_duration(prepared_from)
+    if duration is not None:
+        outputs["duration"] = duration  # type: ignore[assignment]
+    return outputs
 
 
 def iter_sermon_folders(archive: Path, sermon_id: str | None = None) -> list[Path]:
@@ -153,7 +180,8 @@ def prepare_archive(archive: Path, sermon_id: str | None = None, *, force: bool 
             channel=info.get("channel"),
             url=info.get("url"),
             upload_date=info.get("upload_date"),
-            duration=info.get("duration"),
+            duration=outputs.get("duration") or info.get("duration"),
         )
-        results.append({"id": info.get("id") or video_id, "folder": str(folder), **{k: str(v) for k, v in outputs.items()}})
+        serializable = {k: str(v) for k, v in outputs.items() if k != "duration"}
+        results.append({"id": info.get("id") or video_id, "folder": str(folder), **serializable})
     return results

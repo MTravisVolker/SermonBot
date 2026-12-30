@@ -15,6 +15,8 @@ from sermonbot.doctor import doctor
 from sermonbot.download import download_url
 from sermonbot.editor_server import serve_editor
 from sermonbot.paths import default_archive, find_sermon_folder
+from sermonbot.selection import list_available_videos, load_selection_file, save_selection
+from sermonbot.trim import TrimError
 from sermonbot.report import ReportError, load_report, render_report_markdown, report_archive
 from sermonbot.transcribe import DEFAULT_LANGUAGE, DEFAULT_MODEL, TranscribeError, transcribe_archive
 from sermonbot.transcript import load_corrected, load_machine, working_transcript, write_exports
@@ -44,7 +46,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--cookies-from-browser",
         help="Browser name for yt-dlp cookies, for example chrome or firefox",
     )
+    download.add_argument(
+        "--list",
+        action="store_true",
+        help="List videos for this URL without downloading audio",
+    )
+    download.add_argument(
+        "--selection",
+        type=Path,
+        help="JSON selection file: only videos marked selected are downloaded",
+    )
     archive_arg(download)
+
+    videos = commands.add_parser("videos", help="List videos available from a URL without downloading")
+    videos.add_argument("url", help="YouTube video, playlist, channel, or channel tab URL")
+    videos.add_argument("--cookies", help="Netscape cookies file for yt-dlp, if YouTube asks you to sign in")
+    videos.add_argument(
+        "--cookies-from-browser",
+        help="Browser name for yt-dlp cookies, for example chrome or firefox",
+    )
+    videos.add_argument(
+        "--write",
+        type=Path,
+        help="Write a selection file with every listed video checked",
+    )
+    archive_arg(videos)
 
     prepare = commands.add_parser("prepare", help="Write playback and 16 kHz transcription copies")
     prepare.add_argument("sermon_id", nargs="?", help="YouTube id; omit to prepare every sermon")
@@ -73,6 +99,11 @@ def build_parser() -> argparse.ArgumentParser:
     process.add_argument("--compute-type", default=None)
     process.add_argument("--cookies", help="Netscape cookies file for yt-dlp")
     process.add_argument("--cookies-from-browser", help="Browser name for yt-dlp cookies")
+    process.add_argument(
+        "--selection",
+        type=Path,
+        help="JSON selection file: only videos marked selected are downloaded",
+    )
     archive_arg(process)
 
     channel = commands.add_parser(
@@ -86,6 +117,11 @@ def build_parser() -> argparse.ArgumentParser:
     channel.add_argument("--compute-type", default=None)
     channel.add_argument("--cookies", help="Netscape cookies file for yt-dlp")
     channel.add_argument("--cookies-from-browser", help="Browser name for yt-dlp cookies")
+    channel.add_argument(
+        "--selection",
+        type=Path,
+        help="JSON selection file: only videos marked selected are downloaded",
+    )
     archive_arg(channel)
 
     diff = commands.add_parser("diff", help="Compare the first and second machine transcripts")
@@ -97,9 +133,14 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--show", action="store_true", help="Print an existing report without calling the API")
     archive_arg(report)
 
-    editor = commands.add_parser("editor", help="Open the local correction editor")
+    editor = commands.add_parser("editor", help="Open the local correction editor and video picker")
     editor.add_argument("--host", default="127.0.0.1")
     editor.add_argument("--port", type=int, default=8765)
+    editor.add_argument("--cookies", help="Netscape cookies file for yt-dlp listing and downloads")
+    editor.add_argument(
+        "--cookies-from-browser",
+        help="Browser name for yt-dlp cookies, for example chrome or firefox",
+    )
     archive_arg(editor)
 
     search = commands.add_parser("search", help="Search titles, dates, channels, and transcript text")
@@ -123,16 +164,69 @@ def _print_json(payload) -> None:
     sys.stdout.write("\n")
 
 
-def cmd_download(args: argparse.Namespace) -> int:
-    results = download_url(
+def _selection_from_args(args: argparse.Namespace) -> dict | None:
+    path = getattr(args, "selection", None)
+    if not path:
+        return None
+    payload = load_selection_file(path)
+    save_selection(args.archive, payload)
+    return payload
+
+
+def cmd_videos(args: argparse.Namespace) -> int:
+    videos = list_available_videos(
         args.url,
         args.archive,
         cookies=getattr(args, "cookies", None),
         cookies_from_browser=getattr(args, "cookies_from_browser", None),
     )
+    print(f"{len(videos)} video(s) at {args.url}")
+    for item in videos:
+        mark = "x" if item.get("selected", True) else " "
+        saved = "saved" if item.get("already_downloaded") else "new"
+        duration = item.get("duration")
+        duration_text = f"{duration:.0f}s" if isinstance(duration, (int, float)) else "-"
+        start = item.get("start") or ""
+        end = item.get("end") or ""
+        trim = f"  trim {start or 'start'}–{end or 'end'}" if start or end else ""
+        print(f"  [{mark}] {item['id']}  {duration_text:>8}  {saved:5}  {item.get('title') or ''}{trim}")
+    if getattr(args, "write", None):
+        payload = {
+            "url": args.url,
+            "videos": [
+                {
+                    "id": item["id"],
+                    "title": item.get("title"),
+                    "url": item.get("url"),
+                    "selected": item.get("selected", True),
+                    "start": item.get("start") or "",
+                    "end": item.get("end") or "",
+                }
+                for item in videos
+            ],
+        }
+        args.write.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        save_selection(args.archive, payload)
+        print(f"Wrote {args.write}")
+    return 0
+
+
+def cmd_download(args: argparse.Namespace) -> int:
+    if getattr(args, "list", False):
+        return cmd_videos(args)
+    selection = _selection_from_args(args)
+    results = download_url(
+        args.url,
+        args.archive,
+        cookies=getattr(args, "cookies", None),
+        cookies_from_browser=getattr(args, "cookies_from_browser", None),
+        selection=selection,
+    )
     skipped = sum(1 for item in results if item["status"] == "skipped")
     downloaded = sum(1 for item in results if item["status"] == "downloaded")
-    print(f"Downloaded {downloaded}, skipped {skipped}.")
+    unchecked = sum(1 for item in results if item["status"] == "unchecked")
+    extra = f", left out {unchecked}" if unchecked else ""
+    print(f"Downloaded {downloaded}, skipped {skipped}{extra}.")
     for item in results:
         print(f"  {item['status']:11} {item.get('id') or '-'}  {item.get('title') or ''}")
     return 0
@@ -179,6 +273,9 @@ def cmd_process(args: argparse.Namespace) -> int:
         archive=args.archive,
         cookies=args.cookies,
         cookies_from_browser=args.cookies_from_browser,
+        list=False,
+        selection=getattr(args, "selection", None),
+        write=None,
     )
     cmd_download(download_ns)
     prepare_archive(args.archive)
@@ -246,7 +343,13 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_editor(args: argparse.Namespace) -> int:
-    serve_editor(args.archive, host=args.host, port=args.port)
+    serve_editor(
+        args.archive,
+        host=args.host,
+        port=args.port,
+        cookies=getattr(args, "cookies", None),
+        cookies_from_browser=getattr(args, "cookies_from_browser", None),
+    )
     return 0
 
 
@@ -297,6 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     handlers = {
         "download": cmd_download,
+        "videos": cmd_videos,
         "prepare": cmd_prepare,
         "transcribe": cmd_transcribe,
         "process": cmd_process,
@@ -311,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         return handlers[args.command](args)
-    except (FFmpegError, TranscribeError, DiffError, ReportError, FileNotFoundError, RuntimeError) as exc:
+    except (FFmpegError, TranscribeError, DiffError, ReportError, TrimError, FileNotFoundError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except Exception as exc:

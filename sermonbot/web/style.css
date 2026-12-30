@@ -21,7 +21,7 @@ body {
   line-height: 1.5;
 }
 a { color: var(--accent); }
-.topbar, .search-row, .player-panel, .find-panel, .transcript, .sermon-list, .status, .machine-panel, .diff-main {
+.topbar, .search-row, .player-panel, .find-panel, .transcript, .sermon-list, .status, .machine-panel, .diff-main, .video-list {
   width: min(980px, calc(100% - 2rem));
   margin-left: auto;
   margin-right: auto;
@@ -41,17 +41,17 @@ h1 { margin: 0.15rem 0; font-size: 1.8rem; }
   gap: 0.6rem;
   align-items: center;
 }
-input[type="search"], input[type="text"], select, button {
+input[type="search"], input[type="text"], input.video-start, input.video-end, select, button {
   font: inherit;
   font-family: ui-sans-serif, system-ui, sans-serif;
 }
-input[type="search"], input[type="text"], select {
+input[type="search"], input[type="text"], input.video-start, input.video-end, select {
   border: 1px solid var(--line);
   background: var(--card);
   border-radius: 8px;
   padding: 0.45rem 0.65rem;
 }
-input[type="search"] { flex: 1; min-width: 16rem; }
+input[type="search"], #source-url { flex: 1; min-width: 16rem; }
 button {
   border: 1px solid var(--line);
   background: var(--card);
@@ -149,7 +149,26 @@ audio { width: 100%; }
   padding: 0.7rem 0.85rem;
 }
 .diff-item div { color: var(--muted); font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.92rem; }
+.video-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.8rem;
+  align-items: center;
+  padding: 0.9rem 1rem;
+}
+.video-check { margin: 0; }
+.video-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.88rem;
+}
+.video-times label { display: flex; flex-direction: column; gap: 0.2rem; color: var(--muted); }
+.video-times input { width: 7.5rem; }
 @media (max-width: 700px) {
   h1 { font-size: 1.4rem; }
   .transcript { font-size: 1.1rem; }
+  .video-row { grid-template-columns: auto 1fr; }
+  .video-times { grid-column: 1 / -1; }
 }

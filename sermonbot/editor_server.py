@@ -5,15 +5,19 @@ from __future__ import annotations
 import json
 import mimetypes
 import posixpath
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from sermonbot.audio import prepare_folder
 from sermonbot.catalog import get_sermon, list_sermons, refresh_from_folder, search_sermons
 from sermonbot.diff import load_diff
+from sermonbot.download import download_url
 from sermonbot.paths import AUDIO_PLAY, REPORT_MD, SOURCE_INFO, find_sermon_folder, is_video_id
 from sermonbot.report import load_report
+from sermonbot.selection import list_available_videos, load_selection, save_selection
 from sermonbot.transcript import (
     load_corrected,
     load_machine,
@@ -21,6 +25,7 @@ from sermonbot.transcript import (
     save_corrected,
     working_transcript,
 )
+from sermonbot.trim import TrimError
 
 WEB_DIR = Path(__file__).parent / "web"
 
@@ -63,6 +68,11 @@ def sermon_payload(archive: Path, sermon_id: str) -> dict[str, Any] | None:
 
 class EditorHandler(BaseHTTPRequestHandler):
     archive: Path
+    runner: Any = None
+    cookies: str | None = None
+    cookies_from_browser: str | None = None
+    job: dict[str, Any] = {"status": "idle", "message": "", "results": []}
+    job_lock = threading.Lock()
 
     def log_message(self, format: str, *args: Any) -> None:
         sys_stderr = __import__("sys").stderr
@@ -101,6 +111,9 @@ class EditorHandler(BaseHTTPRequestHandler):
         if path == "/":
             self._serve_file(WEB_DIR / "index.html", "text/html; charset=utf-8")
             return
+        if path == "/videos":
+            self._serve_file(WEB_DIR / "videos.html", "text/html; charset=utf-8")
+            return
         if path.startswith("/sermon/") and path.rstrip("/").endswith("/diff"):
             self._serve_file(WEB_DIR / "diff.html", "text/html; charset=utf-8")
             return
@@ -123,6 +136,18 @@ class EditorHandler(BaseHTTPRequestHandler):
             rows = search_sermons(self.archive, query) if query else list_sermons(self.archive)
             self._send_json({"sermons": rows, "query": query})
             return
+        if path == "/api/videos":
+            self._list_videos(parse_qs(parsed.query).get("url", [""])[0])
+            return
+        if path == "/api/videos/selection":
+            saved = load_selection(self.archive) or {"url": "", "videos": []}
+            self._send_json(saved)
+            return
+        if path == "/api/videos/status":
+            handler_cls = type(self)
+            with handler_cls.job_lock:
+                self._send_json(dict(handler_cls.job))
+            return
         if path.startswith("/api/sermons/"):
             self._handle_sermon_get(path)
             return
@@ -140,6 +165,14 @@ class EditorHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "not found"}, 404)
 
     def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        if path == "/api/videos/selection":
+            self._save_video_selection()
+            return
+        if path == "/api/videos/download":
+            self._start_video_download()
+            return
         self.do_PUT()
 
     def _handle_sermon_get(self, path: str) -> None:
@@ -192,6 +225,94 @@ class EditorHandler(BaseHTTPRequestHandler):
             self._send_json(payload)
             return
         self._send_json({"error": "not found"}, 404)
+
+    def _list_videos(self, url: str) -> None:
+        url = (url or "").strip()
+        if not url:
+            saved = load_selection(self.archive)
+            url = str((saved or {}).get("url") or "")
+        if not url:
+            self._send_json({"error": "Paste a channel, playlist, or video URL."}, 400)
+            return
+        try:
+            videos = list_available_videos(
+                url,
+                self.archive,
+                runner=self.runner,
+                cookies=self.cookies,
+                cookies_from_browser=self.cookies_from_browser,
+            )
+        except (RuntimeError, TrimError, ValueError) as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        self._send_json({"url": url, "videos": videos})
+
+    def _save_video_selection(self) -> None:
+        try:
+            payload = self._read_json()
+            saved = save_selection(self.archive, payload)
+        except (json.JSONDecodeError, TrimError, RuntimeError, ValueError) as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        self._send_json({"ok": True, **saved})
+
+    def _start_video_download(self) -> None:
+        try:
+            payload = self._read_json()
+            saved = save_selection(self.archive, payload)
+        except (json.JSONDecodeError, TrimError, RuntimeError, ValueError) as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        url = str(saved.get("url") or "")
+        if not url:
+            self._send_json({"error": "A channel, playlist, or video URL is required."}, 400)
+            return
+        handler_cls = type(self)
+        with handler_cls.job_lock:
+            if handler_cls.job.get("status") == "running":
+                self._send_json({"error": "A download is already running."}, 409)
+                return
+            handler_cls.job = {"status": "running", "message": "Downloading selected videos…", "results": []}
+        thread = threading.Thread(
+            target=self._run_video_download,
+            args=(url, saved),
+            daemon=True,
+        )
+        thread.start()
+        self._send_json({"ok": True, "status": "running"})
+
+    def _run_video_download(self, url: str, selection: dict[str, Any]) -> None:
+        handler_cls = type(self)
+        try:
+            results = download_url(
+                url,
+                self.archive,
+                runner=self.runner,
+                cookies=self.cookies,
+                cookies_from_browser=self.cookies_from_browser,
+                selection=selection,
+            )
+            prepared = []
+            for item in results:
+                if item.get("status") not in {"downloaded", "skipped"}:
+                    continue
+                folder = Path(item["folder"]) if item.get("folder") else None
+                if folder is None:
+                    continue
+                prepare_folder(folder)
+                prepared.append(item["id"])
+            downloaded = sum(1 for item in results if item["status"] == "downloaded")
+            skipped = sum(1 for item in results if item["status"] == "skipped")
+            unchecked = sum(1 for item in results if item["status"] == "unchecked")
+            message = (
+                f"Downloaded {downloaded}, skipped {skipped}, left out {unchecked}. "
+                f"Prepared {len(prepared)} sermon(s)."
+            )
+            with handler_cls.job_lock:
+                handler_cls.job = {"status": "done", "message": message, "results": results}
+        except Exception as exc:
+            with handler_cls.job_lock:
+                handler_cls.job = {"status": "error", "message": str(exc), "results": []}
 
     def _save_corrected(self, sermon_id: str) -> None:
         if not is_video_id(sermon_id):
@@ -288,20 +409,47 @@ class EditorHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
 
-def make_server(archive: Path, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+def make_server(
+    archive: Path,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    runner: Any = None,
+    cookies: str | None = None,
+    cookies_from_browser: str | None = None,
+) -> ThreadingHTTPServer:
     archive = Path(archive)
 
     class BoundHandler(EditorHandler):
         pass
 
     BoundHandler.archive = archive
+    BoundHandler.runner = runner
+    BoundHandler.cookies = cookies
+    BoundHandler.cookies_from_browser = cookies_from_browser
+    BoundHandler.job = {"status": "idle", "message": "", "results": []}
+    BoundHandler.job_lock = threading.Lock()
     return ThreadingHTTPServer((host, port), BoundHandler)
 
 
-def serve_editor(archive: Path, host: str = "127.0.0.1", port: int = 8765) -> None:
-    server = make_server(archive, host=host, port=port)
+def serve_editor(
+    archive: Path,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    cookies: str | None = None,
+    cookies_from_browser: str | None = None,
+) -> None:
+    server = make_server(
+        archive,
+        host=host,
+        port=port,
+        cookies=cookies,
+        cookies_from_browser=cookies_from_browser,
+    )
     bound_host, bound_port = server.server_address[:2]
     print(f"Sermon editor: http://{bound_host}:{bound_port}/")
+    print(f"Video list: http://{bound_host}:{bound_port}/videos")
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()

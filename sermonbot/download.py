@@ -347,12 +347,18 @@ def download_url(
     runner: DownloadRunner | None = None,
     cookies: str | None = None,
     cookies_from_browser: str | None = None,
+    selection: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     archive = ensure_archive(archive)
     runner = runner or YtDlpRunner(cookies=cookies, cookies_from_browser=cookies_from_browser)
 
     video_id = extract_youtube_id(url)
-    if video_id and not is_playlist_url(url) and already_downloaded(archive, video_id):
+    if (
+        selection is None
+        and video_id
+        and not is_playlist_url(url)
+        and already_downloaded(archive, video_id)
+    ):
         return [_skipped_result(archive, video_id)]
 
     results: list[dict[str, Any]] = []
@@ -360,14 +366,32 @@ def download_url(
     if not entries:
         raise RuntimeError(f"No videos found at {url}")
 
+    from sermonbot.selection import choice_for, selected_ids, write_choice_trim
+
+    allowed = selected_ids(selection)
     tmp_root = archive / ".download-tmp"
     tmp_root.mkdir(parents=True, exist_ok=True)
 
     for entry in entries:
         video_id = str(entry.get("id") or "")
         title = entry.get("title") or video_id or url
+        if allowed is not None and video_id not in allowed:
+            results.append(
+                {
+                    "id": video_id,
+                    "title": title,
+                    "status": "unchecked",
+                    "folder": None,
+                }
+            )
+            continue
+        choice = choice_for(selection, video_id) if selection is not None else None
         if video_id and already_downloaded(archive, video_id):
-            results.append(_skipped_result(archive, video_id, title=title))
+            skipped = _skipped_result(archive, video_id, title=title)
+            folder = find_sermon_folder(archive, video_id)
+            if folder is not None:
+                write_choice_trim(folder, choice)
+            results.append(skipped)
             continue
 
         item_url = _entry_url(entry, url)
@@ -379,16 +403,20 @@ def download_url(
             audio_path, info = runner.download_audio(item_url, item_tmp)
             downloaded_id = str(info.get("id") or video_id)
             if downloaded_id and already_downloaded(archive, downloaded_id):
+                folder = find_sermon_folder(archive, downloaded_id)
+                if folder is not None:
+                    write_choice_trim(folder, choice)
                 results.append(
                     {
                         "id": downloaded_id,
                         "title": info.get("title") or title,
                         "status": "skipped",
-                        "folder": str(find_sermon_folder(archive, downloaded_id)),
+                        "folder": str(folder),
                     }
                 )
                 continue
             folder = organize_download(archive, audio_path, info)
+            write_choice_trim(folder, choice)
             results.append(
                 {
                     "id": downloaded_id,

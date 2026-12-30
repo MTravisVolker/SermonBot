@@ -7,8 +7,11 @@ from pathlib import Path
 
 SOURCE_INFO = "source.info.json"
 AUDIO_SOURCE_PREFIX = "audio.source"
+AUDIO_SERMON = "audio.sermon.wav"
 AUDIO_PLAY = "audio.play.m4a"
 AUDIO_ASR = "audio.asr.flac"
+TRIM_FILE = "trim.json"
+PREPARE_INPUT = "prepare.input.json"
 MACHINE_TRANSCRIPT = "transcript.machine.json"
 MACHINE_PASS2_TRANSCRIPT = "transcript.machine.pass2.json"
 CORRECTED_TRANSCRIPT = "transcript.corrected.json"
@@ -20,6 +23,7 @@ REPORT_JSON = "report.analysis.json"
 REPORT_MD = "report.analysis.md"
 CATALOG_NAME = "catalog.sqlite"
 DOWNLOAD_ARCHIVE_NAME = ".download-archive"
+SELECTION_FILE = "selection.json"
 SERMONS_DIR = "sermons"
 
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
