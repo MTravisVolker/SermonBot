@@ -168,6 +168,11 @@ def test_editor_fills_missing_catalog_title_from_source_info(archive: Path) -> N
         status, _, html = fetch(f"{base}/sermon/dQw4w9WgXcQ")
         assert status == 200
         assert b"<title>Sermon</title>" in html
+
+        status, _, script = fetch(f"{base}/static/editor.js")
+        assert status == 200
+        load_fn = script.decode("utf-8").split("async function load()", 1)[1]
+        assert load_fn.index("if (payload.has_audio)") < load_fn.index("This sermon does not have a transcript yet.")
     finally:
         server.shutdown()
         server.server_close()
