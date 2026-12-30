@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from sermonbot.download import already_downloaded, download_url
+from sermonbot.paths import SOURCE_INFO, source_audio_path
+from tests.conftest import add_sermon, write_wav
+
+
+class FakeRunner:
+    def __init__(self) -> None:
+        self.downloads: list[str] = []
+
+    def list_entries(self, url: str) -> list[dict]:
+        if "playlist" in url:
+            return [
+                {"id": "dQw4w9WgXcQ", "title": "Already saved", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+                {"id": "abcdefghijk", "title": "New sermon", "url": "https://www.youtube.com/watch?v=abcdefghijk"},
+            ]
+        return [{"id": "dQw4w9WgXcQ", "title": "Already saved", "url": url}]
+
+    def download_audio(self, url: str, dest_dir: Path) -> tuple[Path, dict]:
+        self.downloads.append(url)
+        video_id = url.rsplit("=", 1)[-1]
+        audio = dest_dir / f"{video_id}.wav"
+        write_wav(audio, seconds=0.4)
+        info = {
+            "id": video_id,
+            "title": "New sermon",
+            "channel": "Example Church",
+            "webpage_url": url,
+            "upload_date": "20260316",
+            "duration": 0.4,
+            "chapters": [],
+            "ext": "wav",
+        }
+        return audio, info
+
+
+class ListingRunner(FakeRunner):
+    def list_entries(self, url: str) -> list[dict]:
+        raise AssertionError("already-downloaded videos should skip before yt-dlp lists them")
+
+
+def test_skip_already_downloaded_item(archive: Path) -> None:
+    add_sermon(archive, video_id="dQw4w9WgXcQ")
+    runner = ListingRunner()
+    results = download_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ", archive, runner=runner)
+    assert results[0]["status"] == "skipped"
+    assert runner.downloads == []
+    assert already_downloaded(archive, "dQw4w9WgXcQ")
+
+
+def test_playlist_skips_existing_and_downloads_new(archive: Path) -> None:
+    add_sermon(archive, video_id="dQw4w9WgXcQ")
+    runner = FakeRunner()
+    results = download_url("https://www.youtube.com/playlist?list=PLtest", archive, runner=runner)
+    statuses = {item["id"]: item["status"] for item in results}
+    assert statuses["dQw4w9WgXcQ"] == "skipped"
+    assert statuses["abcdefghijk"] == "downloaded"
+    assert runner.downloads == ["https://www.youtube.com/watch?v=abcdefghijk"]
+    folder = Path(results[1]["folder"])
+    assert (folder / SOURCE_INFO).is_file()
+    meta = json.loads((folder / SOURCE_INFO).read_text(encoding="utf-8"))
+    assert meta["title"] == "New sermon"
+    assert meta["channel"] == "Example Church"
+    assert source_audio_path(folder) is not None
+    archive_file = archive / ".download-archive"
+    assert "abcdefghijk" in archive_file.read_text(encoding="utf-8")

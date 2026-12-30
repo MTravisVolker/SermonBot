@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Correct transcript</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="editor">
+  <header class="topbar editor-bar">
+    <div>
+      <p class="eyebrow"><a href="/">Archive</a></p>
+      <h1 id="title">Loading sermon…</h1>
+      <p id="meta" class="hint"></p>
+    </div>
+    <div class="save-state">
+      <span id="save-status">Loading</span>
+    </div>
+  </header>
+
+  <section class="player-panel">
+    <audio id="audio" controls preload="auto"></audio>
+    <div class="player-controls">
+      <label>
+        Speed
+        <select id="speed">
+          <option value="0.75">0.75×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.25">1.25×</option>
+          <option value="1.5">1.5×</option>
+          <option value="1.75">1.75×</option>
+          <option value="2">2×</option>
+        </select>
+      </label>
+      <label class="toggle">
+        <input id="confidence-toggle" type="checkbox" checked>
+        Confidence highlighting
+      </label>
+      <label>
+        Flag below
+        <input id="threshold" type="range" min="0.4" max="0.99" step="0.01" value="0.80">
+        <span id="threshold-value">0.80</span>
+      </label>
+      <button id="next-flag" type="button">Next flagged word</button>
+      <button id="show-machine" type="button">View machine transcript</button>
+      <button id="save-now" type="button">Save</button>
+    </div>
+    <p class="hint keys">Space play/pause · Left skip back 3s · Double-click a word to edit · N next flagged word</p>
+  </section>
+
+  <section class="find-panel">
+    <input id="find" type="text" placeholder="Find">
+    <input id="replace" type="text" placeholder="Replace with">
+    <label class="toggle"><input id="match-case" type="checkbox"> Match case</label>
+    <button id="find-next" type="button">Find next</button>
+    <button id="replace-one" type="button">Replace</button>
+    <button id="replace-all" type="button">Replace all</button>
+    <span id="find-status" class="hint"></span>
+  </section>
+
+  <main id="transcript" class="transcript" tabindex="0"></main>
+
+  <aside id="machine-panel" class="machine-panel hidden">
+    <div class="machine-head">
+      <h2>Machine transcript</h2>
+      <button id="close-machine" type="button">Close</button>
+    </div>
+    <p class="hint">This is what the model first produced. Corrections never overwrite it.</p>
+    <div id="machine-text" class="machine-text"></div>
+  </aside>
+
+  <script src="/static/editor.js"></script>
+</body>
+</html>
