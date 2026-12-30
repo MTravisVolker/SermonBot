@@ -140,17 +140,22 @@ def test_download_skips_unchecked_videos(archive: Path) -> None:
         ],
     }
     save_selection(archive, selection)
+    messages: list[str] = []
     results = download_url(
         "https://www.youtube.com/playlist?list=PLtest",
         archive,
         runner=runner,
         selection=selection,
+        progress=lambda event: messages.append(str(event.get("message") or "")),
     )
     statuses = {item["id"]: item["status"] for item in results}
     assert statuses["dQw4w9WgXcQ"] == "downloaded"
     assert statuses["abcdefghijk"] == "unchecked"
     assert runner.downloads == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
     assert find_sermon_folder(archive, "abcdefghijk") is None
+    assert all("Leaving out" not in line for line in messages)
+    assert any("Downloading" in line for line in messages)
+    assert any("selected video" in line for line in messages)
 
 
 def test_saved_selection_is_reused_on_later_list(archive: Path) -> None:

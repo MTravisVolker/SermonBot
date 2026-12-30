@@ -125,6 +125,7 @@ def test_video_list_api_does_not_download_and_honors_uncheck(archive: Path) -> N
         assert statuses["abcdefghijk"] == "unchecked"
         assert runner.downloads == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
         assert find_sermon_folder(archive, "abcdefghijk") is None
+        assert not any("Leaving out" in line for line in job.get("messages") or [])
 
         status, _, body = fetch(f"{base}/api/videos?url=https://www.youtube.com/playlist?list=PLtest")
         listed = {item["id"]: item for item in json.loads(body)["videos"]}
@@ -195,6 +196,7 @@ def test_download_job_reports_selected_video_progress(archive: Path) -> None:
         assert job["kind"] == "download"
         assert job["progress"] == {"done": 1, "total": 1}
         assert any("selected video" in line for line in job["messages"])
+        assert not any("Leaving out" in line for line in job["messages"])
         assert runner.downloads == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
     finally:
         server.shutdown()
