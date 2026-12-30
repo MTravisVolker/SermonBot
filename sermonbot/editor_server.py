@@ -291,6 +291,26 @@ class EditorHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(payload)
             return
+        if parts[1] == "align":
+            folder = find_sermon_folder(self.archive, sermon_id)
+            if folder is None:
+                self._send_json({"error": "sermon not found"}, 404)
+                return
+            first = load_machine(folder)
+            second = load_pass2(folder)
+            if first is None:
+                self._send_json({"error": "machine transcript not found"}, 404)
+                return
+            if second is None:
+                self._send_json(
+                    {"error": "second-pass transcript not found. Run the second transcription pass."},
+                    404,
+                )
+                return
+            from sermonbot.diff import align_transcripts
+
+            self._send_json(align_transcripts(first, second, sermon_id=sermon_id))
+            return
         if parts[1] == "report":
             folder = find_sermon_folder(self.archive, sermon_id)
             payload = load_report(folder) if folder else None

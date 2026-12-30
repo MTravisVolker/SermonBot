@@ -185,6 +185,12 @@ audio { width: 100%; }
   text-decoration: none;
   font-family: ui-sans-serif, system-ui, sans-serif;
 }
+.diff-page .topbar,
+.diff-page .player-panel,
+.diff-page .diff-main,
+.diff-page .job-panel {
+  width: min(1280px, calc(100% - 2rem));
+}
 .diff-main { margin: 1rem auto 3rem; }
 .diff-list { list-style: none; padding: 0; }
 .diff-list li { margin: 0.55rem 0; }
@@ -198,6 +204,43 @@ audio { width: 100%; }
   padding: 0.7rem 0.85rem;
 }
 .diff-item div { color: var(--muted); font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.92rem; }
+.diff-compare {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.85rem 1rem 1rem;
+}
+.diff-columns-header,
+.diff-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.25rem;
+}
+.diff-columns-header {
+  margin-bottom: 0.65rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+.diff-column-title {
+  margin: 0;
+  font-size: 1rem;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-weight: 600;
+  color: var(--muted);
+}
+.diff-rows { display: flex; flex-direction: column; gap: 0.35rem; }
+.diff-cell {
+  padding: 0.4rem 0.55rem;
+  border-radius: 6px;
+  line-height: 1.45;
+  min-height: 1.75rem;
+}
+.diff-cell-changed { background: var(--flag-low); }
+.diff-cell-gap {
+  background: #efe8dc;
+  border: 1px dashed #d9cbb5;
+  min-height: 1.75rem;
+}
 .job-panel, .filter-panel, .pager {
   width: min(980px, calc(100% - 2rem));
   margin-left: auto;

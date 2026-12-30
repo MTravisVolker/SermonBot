@@ -4,44 +4,53 @@ const audio = document.getElementById("audio");
 const titleEl = document.getElementById("title");
 const metaEl = document.getElementById("meta");
 const statusEl = document.getElementById("status");
-const listEl = document.getElementById("diff-list");
+const compareEl = document.getElementById("diff-compare");
+const rowsEl = document.getElementById("diff-rows");
 const editorLink = document.getElementById("editor-link");
 const videoActionsEl = document.getElementById("video-actions");
 const pipelinePanel = document.getElementById("pipeline-panel");
 
-function stamp(item) {
-  return item.timestamp || "no timestamp";
+function makeCell(text, op, side) {
+  const cell = document.createElement("div");
+  cell.className = "diff-cell";
+  const isGap =
+    (op === "delete" && side === "second") || (op === "insert" && side === "first");
+  if (isGap) {
+    cell.classList.add("diff-cell-gap");
+    cell.setAttribute("aria-hidden", "true");
+    return cell;
+  }
+  if (op !== "equal") {
+    cell.classList.add("diff-cell-changed");
+  }
+  cell.textContent = text || "";
+  return cell;
 }
 
-function renderDiff(payload) {
-  listEl.replaceChildren();
-  const differences = payload.differences || [];
-  if (!differences.length) {
-    statusEl.textContent = "The two transcripts match.";
+function renderAlign(payload) {
+  rowsEl.replaceChildren();
+  const blocks = payload.blocks || [];
+  const differenceCount = payload.difference_count ?? 0;
+  if (!blocks.length) {
+    statusEl.textContent = "No transcript text to compare.";
+    compareEl.classList.add("hidden");
     return;
   }
-  statusEl.textContent = `${differences.length} difference${differences.length === 1 ? "" : "s"} to review`;
-  differences.forEach((item, index) => {
-    const li = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "diff-item";
-    const heading = document.createElement("strong");
-    heading.textContent = `${index + 1}. ${stamp(item)} · ${item.op || "replace"}`;
-    const first = document.createElement("div");
-    first.textContent = `first: ${item.first || "—"}`;
-    const second = document.createElement("div");
-    second.textContent = `second: ${item.second || "—"}`;
-    button.append(heading, first, second);
-    button.addEventListener("click", () => {
-      if (item.start == null) {
-        return;
-      }
-      audio.currentTime = Number(item.start) || 0;
-      audio.play().catch(() => {});
-    });
-    li.append(button);
-    listEl.append(li);
+  if (differenceCount === 0) {
+    statusEl.textContent = "The two transcripts match.";
+  } else {
+    statusEl.textContent = `${differenceCount} disagreement${differenceCount === 1 ? "" : "s"} highlighted`;
+  }
+  compareEl.classList.remove("hidden");
+  blocks.forEach((block) => {
+    const op = block.op || "equal";
+    const row = document.createElement("div");
+    row.className = `diff-row diff-op-${op}`;
+    row.append(
+      makeCell(block.first, op, "first"),
+      makeCell(block.second, op, "second"),
+    );
+    rowsEl.append(row);
   });
 }
 
@@ -81,13 +90,18 @@ async function load() {
   if (sermon.has_audio) {
     audio.src = `/api/sermons/${encodeURIComponent(sermonId)}/audio`;
   }
-  const diffResponse = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}/diff`);
-  const payload = await diffResponse.json();
-  if (!diffResponse.ok) {
-    statusEl.textContent = payload.error || "No difference list yet. Run the second transcription pass.";
+  const alignResponse = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}/align`);
+  const payload = await alignResponse.json();
+  if (!alignResponse.ok) {
+    const message = payload.error || "";
+    statusEl.textContent =
+      message.includes("second-pass") || message.includes("second pass")
+        ? "No difference list yet. Run the second transcription pass."
+        : message || "Could not load transcripts for comparison.";
+    compareEl.classList.add("hidden");
     return;
   }
-  renderDiff(payload);
+  renderAlign(payload);
 }
 
 async function runRemaining(videoId) {
