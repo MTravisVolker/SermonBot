@@ -7,6 +7,9 @@ dist/
 build/
 .pytest_cache/
 .mypy_cache/
+# Local sermon archive. Sermon audio, transcripts, and reports stay off GitHub.
 archive/
+archive/sermons/
+/sermons/
 *.sqlite
 .DS_Store
