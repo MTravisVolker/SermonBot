@@ -77,42 +77,98 @@ def format_timestamp(seconds: float | None) -> str | None:
     return f"{minutes:02d}:{secs:02d}.{millis:03d}"
 
 
+def _span_block(
+    tag: str,
+    first_span: list[dict[str, Any]],
+    second_span: list[dict[str, Any]],
+    *,
+    first_index: int,
+    second_index: int,
+) -> dict[str, Any]:
+    first_start, first_end = _span_time(first_span)
+    second_start, second_end = _span_time(second_span)
+    start = first_start if first_start is not None else second_start
+    end = first_end if first_end is not None else second_end
+    return {
+        "op": tag,
+        "first": _span_text(first_span),
+        "second": _span_text(second_span),
+        "start": start,
+        "end": end,
+        "timestamp": format_timestamp(start),
+        "first_start": first_start,
+        "first_end": first_end,
+        "second_start": second_start,
+        "second_end": second_end,
+        "first_index": first_index,
+        "second_index": second_index,
+    }
+
+
+def _transcript_matcher(
+    first: dict[str, Any],
+    second: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], difflib.SequenceMatcher]:
+    left = comparable_words(first)
+    right = comparable_words(second)
+    left_keys = [token_key(word.get("word") or "") for word in left]
+    right_keys = [token_key(word.get("word") or "") for word in right]
+    matcher = difflib.SequenceMatcher(a=left_keys, b=right_keys, autojunk=False)
+    return left, right, matcher
+
+
+def align_transcripts(
+    first: dict[str, Any],
+    second: dict[str, Any],
+    *,
+    sermon_id: str | None = None,
+) -> dict[str, Any]:
+    left, right, matcher = _transcript_matcher(first, second)
+    blocks: list[dict[str, Any]] = []
+    difference_count = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        block = _span_block(
+            tag,
+            left[i1:i2],
+            right[j1:j2],
+            first_index=i1,
+            second_index=j1,
+        )
+        blocks.append(block)
+        if tag != "equal":
+            difference_count += 1
+    return {
+        "version": 1,
+        "kind": "transcript-align",
+        "sermon_id": sermon_id or first.get("sermon_id") or second.get("sermon_id"),
+        "first_kind": first.get("kind") or "machine",
+        "second_kind": second.get("kind") or "machine-pass2",
+        "first_model": first.get("model"),
+        "second_model": second.get("model"),
+        "difference_count": difference_count,
+        "blocks": blocks,
+    }
+
+
 def compare_transcripts(
     first: dict[str, Any],
     second: dict[str, Any],
     *,
     sermon_id: str | None = None,
 ) -> dict[str, Any]:
-    left = comparable_words(first)
-    right = comparable_words(second)
-    left_keys = [token_key(word.get("word") or "") for word in left]
-    right_keys = [token_key(word.get("word") or "") for word in right]
-    matcher = difflib.SequenceMatcher(a=left_keys, b=right_keys, autojunk=False)
+    left, right, matcher = _transcript_matcher(first, second)
     differences: list[dict[str, Any]] = []
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             continue
-        first_span = left[i1:i2]
-        second_span = right[j1:j2]
-        first_start, first_end = _span_time(first_span)
-        second_start, second_end = _span_time(second_span)
-        start = first_start if first_start is not None else second_start
-        end = first_end if first_end is not None else second_end
         differences.append(
-            {
-                "op": tag,
-                "first": _span_text(first_span),
-                "second": _span_text(second_span),
-                "start": start,
-                "end": end,
-                "timestamp": format_timestamp(start),
-                "first_start": first_start,
-                "first_end": first_end,
-                "second_start": second_start,
-                "second_end": second_end,
-                "first_index": i1,
-                "second_index": j1,
-            }
+            _span_block(
+                tag,
+                left[i1:i2],
+                right[j1:j2],
+                first_index=i1,
+                second_index=j1,
+            )
         )
     return {
         "version": 1,

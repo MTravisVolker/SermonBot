@@ -31,12 +31,18 @@
 
   <section class="player-panel">
     <audio id="audio" controls preload="auto"></audio>
-    <p class="hint">These are model-pass disagreements, not settled corrections. Click a span to play from its timestamp.</p>
+    <p class="hint">Side-by-side view of the first and second machine transcripts. Highlighted spans are pass disagreements, not settled corrections.</p>
   </section>
 
   <main class="diff-main">
-    <p id="status" class="status">Loading differences…</p>
-    <ol id="diff-list" class="diff-list"></ol>
+    <p id="status" class="status">Loading transcripts…</p>
+    <div id="diff-compare" class="diff-compare hidden" aria-label="Transcript comparison">
+      <div class="diff-columns-header">
+        <h2 class="diff-column-title">First pass</h2>
+        <h2 class="diff-column-title">Second pass</h2>
+      </div>
+      <div id="diff-rows" class="diff-rows"></div>
+    </div>
   </main>
 
   <script src="/static/video-actions.js"></script>

@@ -108,6 +108,9 @@ def test_editor_search_and_audio_range(archive: Path) -> None:
         status, _, diff_html = fetch(f"{base}/sermon/dQw4w9WgXcQ/diff")
         assert status == 200
         assert b"Transcript differences" in diff_html
+        assert b"First pass" in diff_html
+        assert b"Second pass" in diff_html
+        assert b"diff-compare" in diff_html
 
         folder = find_folder()
         save_machine(folder, sample_transcript())
@@ -120,6 +123,13 @@ def test_editor_search_and_audio_range(archive: Path) -> None:
         payload = json.loads(body)
         assert payload["difference_count"] >= 1
         assert payload["differences"][0]["first"] == "peace"
+
+        status, _, body = fetch(f"{base}/api/sermons/dQw4w9WgXcQ/align")
+        assert status == 200
+        align = json.loads(body)
+        assert align["kind"] == "transcript-align"
+        assert align["difference_count"] >= 1
+        assert any(block["op"] == "equal" for block in align["blocks"])
 
         status, _, _ = fetch(f"{base}/favicon.ico")
         assert status == 204

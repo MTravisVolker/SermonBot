@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sermonbot.diff import compare_transcripts, diff_folder, diff_text
+from sermonbot.diff import align_transcripts, compare_transcripts, diff_folder, diff_text
 from sermonbot.paths import TRANSCRIPT_DIFF_JSON, TRANSCRIPT_DIFF_TXT
 from sermonbot.transcript import save_machine, save_pass2
 from tests.conftest import add_sermon, sample_transcript
@@ -14,6 +14,22 @@ def second_transcript() -> dict:
     payload["segments"][0]["words"][2]["word"] = "Peace"
     payload["segments"][1]["words"][1]["word"] = "Pauline"
     return payload
+
+
+def test_align_transcripts_includes_equal_and_changed_blocks() -> None:
+    first = sample_transcript()
+    second = second_transcript()
+    payload = align_transcripts(first, second, sermon_id="dQw4w9WgXcQ")
+    assert payload["kind"] == "transcript-align"
+    assert payload["difference_count"] == 2
+    blocks = payload["blocks"]
+    ops = [block["op"] for block in blocks]
+    assert "equal" in ops
+    equal_texts = [(block["first"], block["second"]) for block in blocks if block["op"] == "equal"]
+    assert ("Grace and", "Grace and") in equal_texts
+    changed = {(block["first"], block["second"]) for block in blocks if block["op"] == "replace"}
+    assert ("peace", "Peace") in changed
+    assert ("Paul", "Pauline") in changed
 
 
 def test_compare_transcripts_lists_only_changed_spans() -> None:
