@@ -17,6 +17,7 @@ const machineText = document.getElementById("machine-text");
 const diffPanel = document.getElementById("diff-panel");
 const diffList = document.getElementById("diff-list");
 const diffPage = document.getElementById("diff-page");
+const videoActionsEl = document.getElementById("video-actions");
 
 let sermon = null;
 let working = null;
@@ -401,6 +402,15 @@ async function load() {
   const title = sermonTitle(payload);
   titleEl.textContent = title;
   document.title = title;
+  if (videoActionsEl) {
+    videoActionsEl.replaceChildren(
+      SermonBotActions.videoActions(
+        payload.id || sermonId,
+        SermonBotActions.sermonStoredUrl(payload),
+        Boolean(payload.folder),
+      ),
+    );
+  }
   if (payload.has_audio) {
     audio.src = `/api/sermons/${encodeURIComponent(sermonId)}/audio`;
   } else {

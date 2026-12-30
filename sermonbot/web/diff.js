@@ -6,6 +6,7 @@ const metaEl = document.getElementById("meta");
 const statusEl = document.getElementById("status");
 const listEl = document.getElementById("diff-list");
 const editorLink = document.getElementById("editor-link");
+const videoActionsEl = document.getElementById("video-actions");
 
 function stamp(item) {
   return item.timestamp || "no timestamp";
@@ -52,6 +53,15 @@ async function load() {
     return;
   }
   titleEl.textContent = sermon.title || sermon.info?.title || sermonId;
+  if (videoActionsEl) {
+    videoActionsEl.replaceChildren(
+      SermonBotActions.videoActions(
+        sermon.id || sermonId,
+        SermonBotActions.sermonStoredUrl(sermon),
+        Boolean(sermon.folder),
+      ),
+    );
+  }
   metaEl.textContent = [sermon.channel || sermon.info?.channel, sermon.upload_date || sermon.info?.upload_date, "first pass vs second pass"]
     .filter(Boolean)
     .join(" · ");

@@ -23,6 +23,7 @@ from sermonbot.catalog import (
 from sermonbot.diff import load_diff
 from sermonbot.download import download_url
 from sermonbot.paths import AUDIO_PLAY, REPORT_MD, find_sermon_folder, is_video_id
+from sermonbot.reveal import RevealError, reveal_sermon_folder
 from sermonbot.report import load_report
 from sermonbot.selection import list_available_videos, load_selection, save_selection
 from sermonbot.transcript import (
@@ -195,6 +196,12 @@ class EditorHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/videos/list":
             self._start_video_list()
+            return
+        prefix = "/api/sermons/"
+        suffix = "/reveal"
+        if path.startswith(prefix) and path.endswith(suffix):
+            sermon_id = path[len(prefix) : -len(suffix)]
+            self._reveal_sermon(sermon_id)
             return
         self.do_PUT()
 
@@ -499,6 +506,21 @@ class EditorHandler(BaseHTTPRequestHandler):
                     "results": [],
                 }
             )
+
+    def _reveal_sermon(self, sermon_id: str) -> None:
+        try:
+            folder = reveal_sermon_folder(self.archive, sermon_id)
+        except RevealError as exc:
+            message = str(exc)
+            status = 400 if "invalid" in message or "outside" in message else 404
+            if "Could not open" in message or "No file manager" in message:
+                status = 500
+            self._send_json({"error": message}, status)
+            return
+        except Exception as exc:
+            self._send_json({"error": f"Could not open the sermon folder: {exc}"}, 500)
+            return
+        self._send_json({"ok": True, "id": sermon_id, "folder": str(folder)})
 
     def _save_corrected(self, sermon_id: str) -> None:
         if not is_video_id(sermon_id):
