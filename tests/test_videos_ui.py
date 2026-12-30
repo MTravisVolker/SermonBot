@@ -47,6 +47,12 @@ def test_video_list_page_has_checkboxes_and_time_fields(archive: Path) -> None:
         assert b"job-panel" in html
         assert b"/api/videos/list" in script
         assert b"persistVisibleEdits" in script
+        assert b"video-actions.js" in html
+        status, _, helper = fetch(f"{base}/static/video-actions.js")
+        assert status == 200
+        assert b"YouTube" in helper
+        assert b"Find in Folder" in helper
+        assert b"already_downloaded" in script
     finally:
         server.shutdown()
         server.server_close()
@@ -230,4 +236,3 @@ def test_videos_download_refreshes_catalog_status_after_prepare(archive: Path) -
     finally:
         server.shutdown()
         server.server_close()
-

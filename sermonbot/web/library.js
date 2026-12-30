@@ -5,7 +5,10 @@ const form = document.getElementById("search-form");
 
 function sermonItem(sermon) {
   const li = document.createElement("li");
+  const row = document.createElement("div");
+  row.className = "sermon-row";
   const link = document.createElement("a");
+  link.className = "sermon-open";
   link.href = `/sermon/${encodeURIComponent(sermon.id)}`;
   const title = document.createElement("strong");
   title.className = "sermon-title";
@@ -20,7 +23,9 @@ function sermonItem(sermon) {
   ].filter(Boolean);
   meta.textContent = bits.join(" · ");
   link.append(title, meta);
-  li.append(link);
+  const hasFolder = Boolean(sermon.folder);
+  row.append(link, SermonBotActions.videoActions(sermon.id, sermon.url, hasFolder));
+  li.append(row);
   return li;
 }
 

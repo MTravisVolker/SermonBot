@@ -159,7 +159,7 @@ function videoRow(video) {
     video.already_downloaded ? "already in archive" : null,
   ].filter(Boolean);
   meta.textContent = bits.join(" · ");
-  info.append(title, meta);
+  info.append(title, meta, SermonBotActions.videoActions(video.id, video.url, Boolean(video.already_downloaded)));
 
   const times = document.createElement("div");
   times.className = "video-times";

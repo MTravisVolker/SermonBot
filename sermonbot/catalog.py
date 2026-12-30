@@ -135,6 +135,10 @@ def hydrate_sermon_row(archive: Path, row: dict[str, Any]) -> dict[str, Any]:
         hydrated["channel"] = display["channel"]
     if not _text(hydrated.get("upload_date")) and display["upload_date"]:
         hydrated["upload_date"] = display["upload_date"]
+    if not _text(hydrated.get("url")):
+        url = _text(info.get("url"))
+        if url:
+            hydrated["url"] = url
     return hydrated
 
 
