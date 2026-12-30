@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import queue
 import shutil
 import subprocess
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from sermonbot.catalog import refresh_from_folder
 from sermonbot.paths import (
@@ -18,6 +20,11 @@ from sermonbot.paths import (
     sermons_root,
     source_audio_path,
 )
+
+# ffmpeg is already multithreaded; keep a small cap so several sermons can
+# prepare at once without starting an unbounded number of ffmpeg processes.
+PREPARE_CONCURRENCY = 3
+_PREPARE_POOL_STOP = object()
 
 HIGHPASS_HZ = 80
 LOUDNORM_I = -16
@@ -177,25 +184,94 @@ def iter_sermon_folders(archive: Path, sermon_id: str | None = None) -> list[Pat
     return sorted(path for path in root.iterdir() if path.is_dir())
 
 
+def prepare_sermon_folder(archive: Path, folder: Path, *, force: bool = False) -> dict[str, Any]:
+    outputs = prepare_folder(folder, force=force)
+    video_id = folder.name.split("_", 1)[-1]
+    info = {}
+    info_path = folder / SOURCE_INFO
+    if info_path.is_file():
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+    refresh_from_folder(
+        archive,
+        info.get("id") or video_id,
+        folder,
+        title=info.get("title"),
+        channel=info.get("channel"),
+        url=info.get("url"),
+        upload_date=info.get("upload_date"),
+        duration=outputs.get("duration") or info.get("duration"),
+    )
+    serializable = {k: str(v) for k, v in outputs.items() if k != "duration"}
+    return {"id": info.get("id") or video_id, "folder": str(folder), **serializable}
+
+
+class PreparePool:
+    """Run prepare work on a small fixed number of worker threads."""
+
+    def __init__(self, worker: Callable[[Any], Any], *, concurrency: int = PREPARE_CONCURRENCY) -> None:
+        if concurrency < 1:
+            raise ValueError("Prepare concurrency must be at least 1.")
+        self._worker = worker
+        self._queue: queue.Queue[Any] = queue.Queue()
+        self._threads = [
+            threading.Thread(target=self._run, name=f"prepare-{index}", daemon=True)
+            for index in range(concurrency)
+        ]
+        self._closed = False
+        for thread in self._threads:
+            thread.start()
+
+    def submit(self, item: Any) -> None:
+        if self._closed:
+            raise RuntimeError("Prepare pool is closed.")
+        self._queue.put(item)
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is _PREPARE_POOL_STOP:
+                    return
+                self._worker(item)
+            finally:
+                self._queue.task_done()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        for _ in self._threads:
+            self._queue.put(_PREPARE_POOL_STOP)
+        self._queue.join()
+        for thread in self._threads:
+            thread.join()
+
+    def alive(self) -> bool:
+        return any(thread.is_alive() for thread in self._threads)
+
+
 def prepare_archive(archive: Path, sermon_id: str | None = None, *, force: bool = False) -> list[dict]:
-    results = []
-    for folder in iter_sermon_folders(archive, sermon_id):
-        outputs = prepare_folder(folder, force=force)
-        video_id = folder.name.split("_", 1)[-1]
-        info = {}
-        info_path = folder / SOURCE_INFO
-        if info_path.is_file():
-            info = json.loads(info_path.read_text(encoding="utf-8"))
-        refresh_from_folder(
-            archive,
-            info.get("id") or video_id,
-            folder,
-            title=info.get("title"),
-            channel=info.get("channel"),
-            url=info.get("url"),
-            upload_date=info.get("upload_date"),
-            duration=outputs.get("duration") or info.get("duration"),
-        )
-        serializable = {k: str(v) for k, v in outputs.items() if k != "duration"}
-        results.append({"id": info.get("id") or video_id, "folder": str(folder), **serializable})
-    return results
+    folders = iter_sermon_folders(archive, sermon_id)
+    if not folders:
+        return []
+    results: list[dict | None] = [None] * len(folders)
+    errors: list[BaseException] = []
+    error_lock = threading.Lock()
+
+    def worker(index_and_folder: tuple[int, Path]) -> None:
+        index, folder = index_and_folder
+        try:
+            results[index] = prepare_sermon_folder(archive, folder, force=force)
+        except BaseException as exc:
+            with error_lock:
+                errors.append(exc)
+
+    pool = PreparePool(worker, concurrency=min(PREPARE_CONCURRENCY, len(folders)))
+    try:
+        for index, folder in enumerate(folders):
+            pool.submit((index, folder))
+    finally:
+        pool.close()
+    if errors:
+        raise errors[0]
+    return [item for item in results if item is not None]

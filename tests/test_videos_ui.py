@@ -385,7 +385,7 @@ def test_download_selected_prepares_every_queued_sermon_when_prepare_is_slow(
         _start_download(base, _two_selected())
         job = _wait_for_job(base, timeout=30)
         assert job["status"] == "done", job
-        assert prepared_ids == ["dQw4w9WgXcQ", "abcdefghijk"]
+        assert set(prepared_ids) == {"dQw4w9WgXcQ", "abcdefghijk"}
         assert "Prepared 2 sermon(s)." in job["message"]
     finally:
         server.shutdown()
@@ -416,6 +416,110 @@ def test_download_selected_prepares_earlier_sermon_if_later_download_fails(
         assert (folder / AUDIO_ASR).is_file()
         assert find_sermon_folder(archive, "abcdefghijk") is None
     finally:
+        server.shutdown()
+        server.server_close()
+
+
+class FourNewRunner(FakeRunner):
+    def list_entries(self, url: str) -> list[dict]:
+        return [
+            {
+                "id": f"{index:02d}abcdefghi",
+                "title": f"Sermon {index}",
+                "url": f"https://www.youtube.com/watch?v={index:02d}abcdefghi",
+                "channel": "Example Church",
+                "duration": 120,
+                "upload_date": f"2026031{index}",
+            }
+            for index in range(4)
+        ]
+
+    def download_audio(self, url: str, dest_dir: Path) -> tuple[Path, dict]:
+        audio, info = super().download_audio(url, dest_dir)
+        video_id = str(info.get("id") or "")
+        info["title"] = f"Sermon {int(video_id[:2])}"
+        info["upload_date"] = f"2026031{video_id[:1]}"
+        return audio, info
+
+
+def test_download_selected_runs_two_prepares_while_later_download_continues(
+    archive: Path, monkeypatch
+) -> None:
+    from sermonbot.audio import PREPARE_CONCURRENCY, prepare_folder as real_prepare_folder
+
+    runner = FourNewRunner()
+    original_download = runner.download_audio
+    active_prepares = 0
+    max_prepares = 0
+    prepare_lock = threading.Lock()
+    two_prepares = threading.Event()
+    later_download_started = threading.Event()
+
+    continue_later_download = threading.Event()
+
+    def download_audio(url: str, dest_dir: Path):
+        if url.endswith("02abcdefghi"):
+            later_download_started.set()
+            assert continue_later_download.wait(10)
+        return original_download(url, dest_dir)
+
+    def overlapping_prepare(folder: Path, *, force: bool = False):
+        nonlocal active_prepares, max_prepares
+        with prepare_lock:
+            active_prepares += 1
+            max_prepares = max(max_prepares, active_prepares)
+            if active_prepares >= 2:
+                two_prepares.set()
+        assert two_prepares.wait(10), "prepares stayed single-threaded"
+        try:
+            return real_prepare_folder(folder, force=force)
+        finally:
+            with prepare_lock:
+                active_prepares -= 1
+
+    runner.download_audio = download_audio  # type: ignore[method-assign]
+    monkeypatch.setattr("sermonbot.editor_server.prepare_folder", overlapping_prepare)
+    selection = {
+        "url": "https://www.youtube.com/playlist?list=PLtest",
+        "videos": [
+            {"id": f"{index:02d}abcdefghi", "selected": True, "start": "", "end": ""}
+            for index in range(4)
+        ],
+    }
+    server, base = start_server(archive, runner)
+    try:
+        _start_download(base, selection)
+        assert later_download_started.wait(10)
+        assert two_prepares.wait(10), "fewer than two prepares ran before a later download"
+        _, _, status_body = fetch(f"{base}/api/videos/status")
+        running = json.loads(status_body)
+        assert running["status"] == "running", running
+        running_messages = running.get("messages") or []
+        assert any(line.startswith("Preparing ") for line in running_messages)
+        assert any("Downloading 3 of 4" in line or "Sermon 2" in line for line in running_messages)
+        continue_later_download.set()
+        job = _wait_for_job(base, timeout=40)
+        assert job["status"] == "done", job
+        assert "Prepared 4 sermon(s)." in job["message"]
+        assert max_prepares >= 2
+        assert max_prepares <= PREPARE_CONCURRENCY
+        assert later_download_started.is_set()
+        messages = job.get("messages") or []
+        assert not any("Leaving out" in line for line in messages)
+        preparing_indexes = [index for index, line in enumerate(messages) if line.startswith("Preparing ")]
+        downloading_indexes = [
+            index for index, line in enumerate(messages) if line.startswith("Downloading ")
+        ]
+        assert preparing_indexes
+        assert downloading_indexes
+        assert min(preparing_indexes) < max(downloading_indexes)
+        for index in range(4):
+            folder = find_sermon_folder(archive, f"{index:02d}abcdefghi")
+            assert folder is not None
+            assert (folder / AUDIO_PLAY).is_file()
+            assert (folder / AUDIO_ASR).is_file()
+    finally:
+        continue_later_download.set()
         server.shutdown()
         server.server_close()
 

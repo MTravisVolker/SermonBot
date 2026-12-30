@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from sermonbot.audio import prepare_folder
+from sermonbot.audio import PREPARE_CONCURRENCY, prepare_folder
 from sermonbot.catalog import (
     get_sermon,
     list_sermons,
@@ -535,6 +535,7 @@ class EditorHandler(BaseHTTPRequestHandler):
         prepared: list[str],
         failed_ids: list[str],
         prepare_errors: list[str],
+        result_lock: threading.Lock,
     ) -> None:
         while True:
             item = prepare_queue.get()
@@ -543,12 +544,15 @@ class EditorHandler(BaseHTTPRequestHandler):
                     return
                 video_id = str(item.get("id") or "")
                 try:
-                    prepared.append(self._prepare_download_item(item))
+                    prepared_id = self._prepare_download_item(item)
+                    with result_lock:
+                        prepared.append(prepared_id)
                 except Exception as exc:
                     title = item.get("title") or video_id or "sermon"
                     message = f"{title}: {exc}"
-                    failed_ids.append(video_id)
-                    prepare_errors.append(message)
+                    with result_lock:
+                        failed_ids.append(video_id)
+                        prepare_errors.append(message)
                     self._update_job({"message": message})
             finally:
                 prepare_queue.task_done()
@@ -561,12 +565,17 @@ class EditorHandler(BaseHTTPRequestHandler):
         queued_ids: list[str] = []
         results: list[dict[str, Any]] = []
         download_error: Exception | None = None
-        worker = threading.Thread(
-            target=self._run_prepare_queue,
-            args=(prepare_queue, prepared, failed_ids, prepare_errors),
-            daemon=True,
-        )
-        worker.start()
+        result_lock = threading.Lock()
+        workers = [
+            threading.Thread(
+                target=self._run_prepare_queue,
+                args=(prepare_queue, prepared, failed_ids, prepare_errors, result_lock),
+                daemon=True,
+            )
+            for _ in range(PREPARE_CONCURRENCY)
+        ]
+        for worker in workers:
+            worker.start()
         try:
             def after_item(item: dict[str, Any]) -> None:
                 if item.get("status") not in {"downloaded", "skipped"}:
@@ -592,9 +601,11 @@ class EditorHandler(BaseHTTPRequestHandler):
                 download_error = exc
                 self._update_job({"message": str(exc)})
         finally:
-            prepare_queue.put(_PREPARE_QUEUE_STOP)
+            for _ in workers:
+                prepare_queue.put(_PREPARE_QUEUE_STOP)
             prepare_queue.join()
-            worker.join()
+            for worker in workers:
+                worker.join()
 
         accounted = set(prepared) | set(failed_ids)
         missing = [video_id for video_id in queued_ids if video_id and video_id not in accounted]
@@ -622,7 +633,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                 + ", ".join(missing)
                 + "."
             )
-        if worker.is_alive():
+        if any(worker.is_alive() for worker in workers):
             errors.append("Prepare worker did not finish.")
 
         if errors:

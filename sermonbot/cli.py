@@ -5,16 +5,24 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 from pathlib import Path
 
 from sermonbot import __version__
-from sermonbot.audio import FFmpegError, prepare_archive
+from sermonbot.audio import (
+    FFmpegError,
+    PREPARE_CONCURRENCY,
+    PreparePool,
+    iter_sermon_folders,
+    prepare_archive,
+    prepare_sermon_folder,
+)
 from sermonbot.catalog import list_sermons, search_sermons
 from sermonbot.diff import DiffError, diff_archive, diff_text, load_diff
 from sermonbot.doctor import doctor
 from sermonbot.download import download_url
 from sermonbot.editor_server import serve_editor
-from sermonbot.paths import default_archive, find_sermon_folder
+from sermonbot.paths import SOURCE_INFO, default_archive, find_sermon_folder
 from sermonbot.selection import list_available_videos, load_selection_file, save_selection
 from sermonbot.trim import TrimError
 from sermonbot.report import ReportError, load_report, render_report_markdown, report_archive
@@ -222,11 +230,7 @@ def cmd_download(args: argparse.Namespace) -> int:
         cookies_from_browser=getattr(args, "cookies_from_browser", None),
         selection=selection,
     )
-    skipped = sum(1 for item in results if item["status"] == "skipped")
-    downloaded = sum(1 for item in results if item["status"] == "downloaded")
-    unchecked = sum(1 for item in results if item["status"] == "unchecked")
-    extra = f", left out {unchecked}" if unchecked else ""
-    print(f"Downloaded {downloaded}, skipped {skipped}{extra}.")
+    print(_download_summary(results))
     for item in results:
         print(f"  {item['status']:11} {item.get('id') or '-'}  {item.get('title') or ''}")
     return 0
@@ -240,6 +244,24 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     for item in results:
         print(f"Prepared {item['id']}: {item['play']} and {item['asr']}")
     return 0
+
+
+def _print_download_progress(event: dict) -> None:
+    message = str(event.get("message") or "").strip()
+    if message:
+        print(message, flush=True)
+
+
+def _print_download_item(item: dict) -> None:
+    print(f"  {item['status']:11} {item.get('id') or '-'}  {item.get('title') or ''}", flush=True)
+
+
+def _download_summary(results: list[dict]) -> str:
+    skipped = sum(1 for item in results if item["status"] == "skipped")
+    downloaded = sum(1 for item in results if item["status"] == "downloaded")
+    unchecked = sum(1 for item in results if item["status"] == "unchecked")
+    extra = f", left out {unchecked}" if unchecked else ""
+    return f"Downloaded {downloaded}, skipped {skipped}{extra}."
 
 
 def cmd_transcribe(args: argparse.Namespace) -> int:
@@ -268,17 +290,76 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
 
 
 def cmd_process(args: argparse.Namespace) -> int:
-    download_ns = argparse.Namespace(
-        url=args.url,
-        archive=args.archive,
-        cookies=args.cookies,
-        cookies_from_browser=args.cookies_from_browser,
-        list=False,
-        selection=getattr(args, "selection", None),
-        write=None,
-    )
-    cmd_download(download_ns)
-    prepare_archive(args.archive)
+    selection = _selection_from_args(args)
+    prepared_folders: set[Path] = set()
+    prepare_errors: list[str] = []
+    prepare_lock = threading.Lock()
+    results: list[dict] = []
+    download_error: Exception | None = None
+
+    def prepare_item(folder: Path) -> None:
+        title = folder.name
+        info_path = folder / SOURCE_INFO
+        if info_path.is_file():
+            try:
+                info = json.loads(info_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                info = {}
+            title = str(info.get("title") or folder.name)
+        print(f"Preparing {title}.", flush=True)
+        try:
+            item = prepare_sermon_folder(args.archive, folder)
+        except Exception as exc:
+            message = f"{title}: {exc}"
+            with prepare_lock:
+                prepare_errors.append(message)
+            print(message, file=sys.stderr, flush=True)
+            return
+        print(f"Prepared {item['id']}: {item['play']} and {item['asr']}", flush=True)
+
+    pool = PreparePool(prepare_item, concurrency=PREPARE_CONCURRENCY)
+
+    def after_download(item: dict) -> None:
+        _print_download_item(item)
+        if item.get("status") not in {"downloaded", "skipped"}:
+            return
+        folder_value = item.get("folder")
+        if not folder_value:
+            return
+        folder = Path(folder_value)
+        prepared_folders.add(folder.resolve())
+        pool.submit(folder)
+
+    try:
+        try:
+            results = download_url(
+                args.url,
+                args.archive,
+                cookies=args.cookies,
+                cookies_from_browser=args.cookies_from_browser,
+                selection=selection,
+                progress=_print_download_progress,
+                on_result=after_download,
+            )
+        except Exception as exc:
+            download_error = exc
+            print(str(exc), file=sys.stderr, flush=True)
+        if download_error is None:
+            for folder in iter_sermon_folders(args.archive):
+                resolved = folder.resolve()
+                if resolved in prepared_folders:
+                    continue
+                prepared_folders.add(resolved)
+                pool.submit(folder)
+    finally:
+        pool.close()
+
+    if download_error is not None:
+        raise download_error
+    if prepare_errors:
+        raise RuntimeError(" ".join(prepare_errors))
+
+    print(_download_summary(results), flush=True)
     device = None if args.device == "auto" else args.device
     transcribe_archive(
         args.archive,
