@@ -37,7 +37,7 @@ CREATE INDEX IF NOT EXISTS sermons_status ON sermons(status);
 
 def connect(archive: Path) -> sqlite3.Connection:
     ensure_archive(archive)
-    conn = sqlite3.connect(catalog_path(archive))
+    conn = sqlite3.connect(catalog_path(archive), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)

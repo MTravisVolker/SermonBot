@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import posixpath
+import queue
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -40,6 +41,7 @@ from sermonbot.trim import TrimError
 
 WEB_DIR = Path(__file__).parent / "web"
 JOB_MESSAGE_LIMIT = 40
+_PREPARE_QUEUE_STOP = object()
 
 
 def idle_job() -> dict[str, Any]:
@@ -506,95 +508,165 @@ class EditorHandler(BaseHTTPRequestHandler):
         thread.start()
         self._send_json({"ok": True, "status": "running", "kind": "download"})
 
-    def _run_video_download(self, url: str, selection: dict[str, Any]) -> None:
-        try:
-            prepared: list[str] = []
+    def _prepare_download_item(self, item: dict[str, Any]) -> str:
+        folder = Path(item["folder"]) if item.get("folder") else None
+        if folder is None:
+            raise RuntimeError(f"No folder to prepare for {item.get('id') or 'sermon'}.")
+        title = item.get("title") or item.get("id") or "sermon"
+        self._update_job({"message": f"Preparing {title}."})
+        prepare_folder(folder)
+        info = read_source_info(folder)
+        refresh_from_folder(
+            self.archive,
+            str(item.get("id") or info.get("id") or ""),
+            folder,
+            title=info.get("title") or item.get("title"),
+            channel=info.get("channel"),
+            url=info.get("url"),
+            upload_date=info.get("upload_date"),
+            duration=info.get("duration"),
+        )
+        self._update_job({"message": f"Prepared {title}."})
+        return str(item.get("id") or info.get("id") or "")
 
+    def _run_prepare_queue(
+        self,
+        prepare_queue: queue.Queue[Any],
+        prepared: list[str],
+        failed_ids: list[str],
+        prepare_errors: list[str],
+    ) -> None:
+        while True:
+            item = prepare_queue.get()
+            try:
+                if item is _PREPARE_QUEUE_STOP:
+                    return
+                video_id = str(item.get("id") or "")
+                try:
+                    prepared.append(self._prepare_download_item(item))
+                except Exception as exc:
+                    title = item.get("title") or video_id or "sermon"
+                    message = f"{title}: {exc}"
+                    failed_ids.append(video_id)
+                    prepare_errors.append(message)
+                    self._update_job({"message": message})
+            finally:
+                prepare_queue.task_done()
+
+    def _run_video_download(self, url: str, selection: dict[str, Any]) -> None:
+        prepare_queue: queue.Queue[Any] = queue.Queue()
+        prepared: list[str] = []
+        failed_ids: list[str] = []
+        prepare_errors: list[str] = []
+        queued_ids: list[str] = []
+        results: list[dict[str, Any]] = []
+        download_error: Exception | None = None
+        worker = threading.Thread(
+            target=self._run_prepare_queue,
+            args=(prepare_queue, prepared, failed_ids, prepare_errors),
+            daemon=True,
+        )
+        worker.start()
+        try:
             def after_item(item: dict[str, Any]) -> None:
                 if item.get("status") not in {"downloaded", "skipped"}:
                     return
                 folder = Path(item["folder"]) if item.get("folder") else None
                 if folder is None:
                     return
-                title = item.get("title") or item.get("id") or "sermon"
-                self._update_job({"message": f"Preparing {title}."})
-                prepare_folder(folder)
-                info = read_source_info(folder)
-                refresh_from_folder(
-                    self.archive,
-                    str(item.get("id") or info.get("id") or ""),
-                    folder,
-                    title=info.get("title") or item.get("title"),
-                    channel=info.get("channel"),
-                    url=info.get("url"),
-                    upload_date=info.get("upload_date"),
-                    duration=info.get("duration"),
-                )
-                prepared.append(item["id"])
-                self._update_job({"message": f"Prepared {title}."})
+                queued_ids.append(str(item.get("id") or ""))
+                prepare_queue.put(item)
 
-            results = download_url(
-                url,
-                self.archive,
-                runner=self.runner,
-                cookies=self.cookies,
-                cookies_from_browser=self.cookies_from_browser,
-                selection=selection,
-                progress=self._update_job,
-                on_result=after_item,
+            try:
+                results = download_url(
+                    url,
+                    self.archive,
+                    runner=self.runner,
+                    cookies=self.cookies,
+                    cookies_from_browser=self.cookies_from_browser,
+                    selection=selection,
+                    progress=self._update_job,
+                    on_result=after_item,
+                )
+            except Exception as exc:
+                download_error = exc
+                self._update_job({"message": str(exc)})
+        finally:
+            prepare_queue.put(_PREPARE_QUEUE_STOP)
+            prepare_queue.join()
+            worker.join()
+
+        accounted = set(prepared) | set(failed_ids)
+        missing = [video_id for video_id in queued_ids if video_id and video_id not in accounted]
+
+        downloaded = sum(1 for item in results if item["status"] == "downloaded")
+        skipped = sum(1 for item in results if item["status"] == "skipped")
+        unchecked = sum(1 for item in results if item["status"] == "unchecked")
+        snapshot = self._job_snapshot()
+        messages = list(snapshot.get("messages") or [])
+        total = snapshot.get("progress", {}) or {}
+        done_total = total.get("total")
+        progress = (
+            {"done": done_total, "total": done_total}
+            if isinstance(done_total, int) and done_total
+            else snapshot.get("progress")
+        )
+
+        errors = []
+        if download_error is not None:
+            errors.append(str(download_error))
+        errors.extend(prepare_errors)
+        if missing:
+            errors.append(
+                "Prepare queue missed "
+                + ", ".join(missing)
+                + "."
             )
-            downloaded = sum(1 for item in results if item["status"] == "downloaded")
-            skipped = sum(1 for item in results if item["status"] == "skipped")
-            unchecked = sum(1 for item in results if item["status"] == "unchecked")
-            message = (
-                f"Downloaded {downloaded}, skipped {skipped}, left out {unchecked}. "
-                f"Prepared {len(prepared)} sermon(s)."
-            )
-            snapshot = self._job_snapshot()
-            messages = list(snapshot.get("messages") or [])
+        if worker.is_alive():
+            errors.append("Prepare worker did not finish.")
+
+        if errors:
+            message = " ".join(errors)
             if not messages or messages[-1] != message:
                 messages.append(message)
-            total = snapshot.get("progress", {}) or {}
-            done_total = total.get("total")
-            progress = (
-                {"done": done_total, "total": done_total}
-                if isinstance(done_total, int) and done_total
-                else snapshot.get("progress")
-            )
-            self._set_job(
-                {
-                    "status": "done",
-                    "kind": "download",
-                    "message": message,
-                    "messages": messages[-JOB_MESSAGE_LIMIT:],
-                    "progress": progress,
-                    "url": url,
-                    "videos": [],
-                    "results": results,
-                    "step": "",
-                    "title": "",
-                    "video_id": "",
-                }
-            )
-        except Exception as exc:
-            snapshot = self._job_snapshot()
-            messages = list(snapshot.get("messages") or [])
-            messages.append(str(exc))
             self._set_job(
                 {
                     "status": "error",
                     "kind": "download",
-                    "message": str(exc),
+                    "message": message,
                     "messages": messages[-JOB_MESSAGE_LIMIT:],
                     "progress": snapshot.get("progress"),
                     "url": url,
                     "videos": [],
-                    "results": [],
+                    "results": results,
                     "step": snapshot.get("step") or "",
                     "title": snapshot.get("title") or "",
                     "video_id": snapshot.get("video_id") or "",
                 }
             )
+            return
+
+        message = (
+            f"Downloaded {downloaded}, skipped {skipped}, left out {unchecked}. "
+            f"Prepared {len(prepared)} sermon(s)."
+        )
+        if not messages or messages[-1] != message:
+            messages.append(message)
+        self._set_job(
+            {
+                "status": "done",
+                "kind": "download",
+                "message": message,
+                "messages": messages[-JOB_MESSAGE_LIMIT:],
+                "progress": progress,
+                "url": url,
+                "videos": [],
+                "results": results,
+                "step": "",
+                "title": "",
+                "video_id": "",
+            }
+        )
 
     def _start_remaining_selection(self) -> None:
         try:
