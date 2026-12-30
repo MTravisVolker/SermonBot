@@ -69,6 +69,43 @@ sermonbot download "https://www.youtube.com/watch?v=VIDEO_ID" --cookies-from-bro
 sermonbot download "https://www.youtube.com/@CHANNEL" --cookies-from-browser chrome
 ```
 
+## Choose videos and trim the sermon
+
+A channel or playlist download can include every listed video. To keep only some of them, and to drop worship at the beginning or announcements at the end, open the local video list.
+
+Start the local app and open the video list. The editor command prints both addresses, usually [http://127.0.0.1:8765/](http://127.0.0.1:8765/) and [http://127.0.0.1:8765/videos](http://127.0.0.1:8765/videos):
+
+```bash
+sermonbot editor
+sermonbot editor --cookies-from-browser chrome
+```
+
+On the video list:
+
+1. Paste a channel, playlist, or video URL and choose **List videos**. Listing uses the same channel and playlist discovery as download, including regular videos and live or past-live recordings. It does not download audio.
+2. Every video starts checked. Uncheck any video you do not want.
+3. For each video, set a start time and an end time if the recording has extra audio around the sermon. Times can be seconds, `mm:ss`, or `hh:mm:ss`. Leave start empty to keep the beginning. Leave end empty to keep the end of the recording.
+4. Choose **Save selection** to keep the checks and trim times for a later run, or **Download selected** to download only the checked videos.
+
+The original downloaded audio stays in `audio.source.*`. Prepare writes a separate `audio.sermon.wav` for the trim range, then builds the playback copy and the transcription copy from that range. Transcription uses the prepared transcription copy, so it follows the same trim.
+
+The checks and trim times are saved in `archive/selection.json`. Each downloaded sermon also keeps `trim.json`. Listing the same videos later restores those choices.
+
+You can list videos and reuse a selection from the command line:
+
+```bash
+sermonbot videos "https://www.youtube.com/@CHANNEL"
+sermonbot download "https://www.youtube.com/@CHANNEL" --list
+sermonbot videos "https://www.youtube.com/@CHANNEL" --write selection.json
+```
+
+Edit `selection.json` so unwanted videos have `"selected": false`, and fill `start` and `end` where you want a trim. Then download only the checked videos:
+
+```bash
+sermonbot download "https://www.youtube.com/@CHANNEL" --selection selection.json
+sermonbot process "https://www.youtube.com/@CHANNEL" --selection selection.json
+```
+
 Write the playback copy and the 16 kHz mono transcription copy:
 
 ```bash
@@ -168,7 +205,7 @@ sermonbot export VIDEO_ID
 
 ## Editor
 
-Start the local editor and open the address it prints, usually [http://127.0.0.1:8765/](http://127.0.0.1:8765/):
+Start the local editor and open the address it prints, usually [http://127.0.0.1:8765/](http://127.0.0.1:8765/). The same app also serves the video list at [http://127.0.0.1:8765/videos](http://127.0.0.1:8765/videos):
 
 ```bash
 sermonbot editor
@@ -190,10 +227,13 @@ The editor binds to localhost only. From the archive list, open a sermon.
 archive/
   catalog.sqlite
   .download-archive
+  selection.json
   sermons/
     2026-03-15_VIDEOID/
       source.info.json
+      trim.json
       audio.source.webm
+      audio.sermon.wav
       audio.play.m4a
       audio.asr.flac
       transcript.machine.json
@@ -207,17 +247,20 @@ archive/
       report.analysis.md
 ```
 
+- `selection.json` keeps the last video checks and trim times so a later list or download can reuse them.
 - `source.info.json` keeps the title, channel, URL, date, duration, and chapters.
+- `trim.json` keeps that sermon’s start and end times. Empty start means the beginning. Empty end means the end of the recording.
 - `audio.source.*` is the audio YouTube served, kept without a re-encode.
-- `audio.play.m4a` is the copy the editor plays.
-- `audio.asr.flac` is 16 kHz mono, with a mild 80 Hz high-pass and loudness normalization toward -16 LUFS. Whisper uses this file.
+- `audio.sermon.wav` is the trimmed sermon range. It is written when a start or end time is set. The original download is left unchanged.
+- `audio.play.m4a` is the copy the editor plays. Prepare builds it from `audio.sermon.wav` when a trim is set, otherwise from the original download.
+- `audio.asr.flac` is 16 kHz mono, with a mild 80 Hz high-pass and loudness normalization toward -16 LUFS. Whisper uses this file, including the trimmed range.
 - `transcript.machine.json` is what the model heard on the first pass, including each word’s start, end, and probability.
 - `transcript.machine.pass2.json` is the second transcription of the same audio with the same model and settings.
 - `transcript.diff.json` and `transcript.diff.txt` list only the spans where those two passes disagree.
 - `transcript.corrected.json` appears after you save in the editor. Plain text and SRT are regenerated from this file when it exists.
 - `report.analysis.json` and `report.analysis.md` hold the model-suggested analysis notes.
 
-Keep the source audio and the corrected transcript. The 16 kHz FLAC can be rebuilt from the source with `sermonbot prepare --force`.
+Keep the source audio and the corrected transcript. The 16 kHz FLAC can be rebuilt with `sermonbot prepare --force`. After you change trim times, run `sermonbot prepare --force` and then transcribe again if a transcript already exists.
 
 ## Tests
 
@@ -225,7 +268,7 @@ Keep the source audio and the corrected transcript. The 16 kHz FLAC can be rebui
 pytest
 ```
 
-The tests cover download skipping, channel listing parse from fixtures, ffmpeg prep, catalog search, editor save behavior, the doctor checks, second-pass file layout, transcript diffs, overlapping report chunks, the final whole-sermon report pass with a fake client, quote rejection, and report writing with a fake API response. They do not download from YouTube, run `large-v3`, or call a live analysis API.
+The tests cover download skipping, channel listing parse from fixtures, listing videos without downloading, skipping unchecked videos, ffmpeg prep, trimming a local audio fixture, catalog search, editor save behavior, the video-list page, the doctor checks, second-pass file layout, transcript diffs, overlapping report chunks, the final whole-sermon report pass with a fake client, quote rejection, and report writing with a fake API response. They do not download from YouTube, run `large-v3`, or call a live analysis API.
 
 ## Not in this build
 

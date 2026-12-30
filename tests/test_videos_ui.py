@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from sermonbot.editor_server import make_server
+from sermonbot.paths import find_sermon_folder
+from tests.test_download import FakeRunner
+
+
+def start_server(archive: Path, runner: FakeRunner):
+    server = make_server(archive, host="127.0.0.1", port=0, runner=runner)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    return server, f"http://{host}:{port}"
+
+
+def fetch(url: str, data: bytes | None = None, method: str | None = None, headers: dict | None = None):
+    request = Request(url, data=data, method=method, headers=headers or {})
+    with urlopen(request) as response:
+        body = response.read()
+        return response.status, response.headers, body
+
+
+def test_video_list_page_has_checkboxes_and_time_fields(archive: Path) -> None:
+    server, base = start_server(archive, FakeRunner())
+    try:
+        status, _, html = fetch(f"{base}/videos")
+        assert status == 200
+        assert b"List videos" in html
+        assert b"videos.js" in html
+        status, _, script = fetch(f"{base}/static/videos.js")
+        assert status == 200
+        assert b"video-selected" in script
+        assert b"video-start" in script
+        assert b"video-end" in script
+        assert b"checkbox" in script
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_video_list_api_does_not_download_and_honors_uncheck(archive: Path) -> None:
+    runner = FakeRunner()
+    server, base = start_server(archive, runner)
+    try:
+        status, _, body = fetch(f"{base}/api/videos?url=https://www.youtube.com/playlist?list=PLtest")
+        assert status == 200
+        payload = json.loads(body)
+        assert [item["id"] for item in payload["videos"]] == ["dQw4w9WgXcQ", "abcdefghijk"]
+        assert all(item["selected"] is True for item in payload["videos"])
+        assert runner.downloads == []
+
+        selection = {
+            "url": "https://www.youtube.com/playlist?list=PLtest",
+            "videos": [
+                {
+                    "id": "dQw4w9WgXcQ",
+                    "title": "Already saved",
+                    "selected": True,
+                    "start": "0:00",
+                    "end": "",
+                },
+                {
+                    "id": "abcdefghijk",
+                    "title": "New sermon",
+                    "selected": False,
+                    "start": "0:05",
+                    "end": "0:10",
+                },
+            ],
+        }
+        status, _, body = fetch(
+            f"{base}/api/videos/download",
+            data=json.dumps(selection).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        deadline = time.time() + 20
+        job = {}
+        while time.time() < deadline:
+            _, _, status_body = fetch(f"{base}/api/videos/status")
+            job = json.loads(status_body)
+            if job.get("status") in {"done", "error"}:
+                break
+            time.sleep(0.1)
+        assert job.get("status") == "done", job
+        statuses = {item["id"]: item["status"] for item in job["results"]}
+        assert statuses["dQw4w9WgXcQ"] == "downloaded"
+        assert statuses["abcdefghijk"] == "unchecked"
+        assert runner.downloads == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
+        assert find_sermon_folder(archive, "abcdefghijk") is None
+
+        status, _, body = fetch(f"{base}/api/videos?url=https://www.youtube.com/playlist?list=PLtest")
+        listed = {item["id"]: item for item in json.loads(body)["videos"]}
+        assert listed["abcdefghijk"]["selected"] is False
+        assert listed["abcdefghijk"]["start"] == "0:05"
+        assert listed["dQw4w9WgXcQ"]["already_downloaded"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
