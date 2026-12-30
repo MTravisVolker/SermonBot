@@ -32,8 +32,6 @@
   </section>
 
   <div id="toolbar" class="search-row hidden">
-    <button id="select-all" type="button">Check all shown</button>
-    <button id="select-none" type="button">Uncheck all shown</button>
     <button id="save-selection" type="button">Save selection</button>
     <button id="download-selected" type="button">Download selected</button>
     <button id="run-remaining" type="button">Run remaining steps</button>
@@ -92,6 +90,24 @@
 
   <p id="status" class="status">Paste a channel or playlist URL to list videos.</p>
   <p id="page-error" class="status action-error hidden"></p>
+
+  <div id="bulk-bar" class="bulk-bar hidden" role="group" aria-label="Bulk selection">
+    <label class="toggle bulk-master">
+      <input id="select-matching" type="checkbox" aria-label="Select matching videos">
+      Select matching videos
+    </label>
+    <p id="selected-count" class="bulk-selected">0 selected</p>
+    <p id="shown-count" class="bulk-shown">0 shown of 0 videos</p>
+    <div class="bulk-actions">
+      <button id="check-page" type="button">Check this page</button>
+      <button id="uncheck-page" type="button">Uncheck this page</button>
+      <button id="check-matching" type="button">Check all matching</button>
+      <button id="uncheck-matching" type="button">Uncheck all matching</button>
+      <button id="uncheck-all" type="button">Uncheck all videos</button>
+      <button id="uncheck-archive" type="button">Uncheck already in archive</button>
+    </div>
+  </div>
+
   <ul id="video-list" class="sermon-list video-list"></ul>
 
   <script src="/static/video-actions.js"></script>

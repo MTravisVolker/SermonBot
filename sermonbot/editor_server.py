@@ -34,6 +34,7 @@ from sermonbot.transcript import (
     save_corrected,
     working_transcript,
 )
+from sermonbot.transcribe import read_transcribe_status
 from sermonbot.trim import TrimError
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -203,6 +204,9 @@ class EditorHandler(BaseHTTPRequestHandler):
             return
         if path in {"/api/videos/status", "/api/pipeline/status"}:
             self._send_json(self._job_snapshot())
+            return
+        if path == "/api/transcribe/status":
+            self._send_json(read_transcribe_status(self.archive))
             return
         if path.startswith("/api/sermons/"):
             self._handle_sermon_get(path)

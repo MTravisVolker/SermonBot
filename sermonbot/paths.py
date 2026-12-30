@@ -24,6 +24,7 @@ REPORT_MD = "report.analysis.md"
 CATALOG_NAME = "catalog.sqlite"
 DOWNLOAD_ARCHIVE_NAME = ".download-archive"
 SELECTION_FILE = "selection.json"
+TRANSCRIBE_STATUS = "transcribe.status.json"
 SERMONS_DIR = "sermons"
 
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")

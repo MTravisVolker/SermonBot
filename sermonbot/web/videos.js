@@ -3,11 +3,19 @@ const listEl = document.getElementById("video-list");
 const urlEl = document.getElementById("source-url");
 const form = document.getElementById("list-form");
 const toolbar = document.getElementById("toolbar");
-const selectAllBtn = document.getElementById("select-all");
-const selectNoneBtn = document.getElementById("select-none");
 const saveBtn = document.getElementById("save-selection");
 const downloadBtn = document.getElementById("download-selected");
 const remainingBtn = document.getElementById("run-remaining");
+const bulkBar = document.getElementById("bulk-bar");
+const selectMatchingBox = document.getElementById("select-matching");
+const selectedCountEl = document.getElementById("selected-count");
+const shownCountEl = document.getElementById("shown-count");
+const checkPageBtn = document.getElementById("check-page");
+const uncheckPageBtn = document.getElementById("uncheck-page");
+const checkMatchingBtn = document.getElementById("check-matching");
+const uncheckMatchingBtn = document.getElementById("uncheck-matching");
+const uncheckAllBtn = document.getElementById("uncheck-all");
+const uncheckArchiveBtn = document.getElementById("uncheck-archive");
 const jobPanel = document.getElementById("job-panel");
 const jobStep = document.getElementById("job-step");
 const jobProgress = document.getElementById("job-progress");
@@ -142,7 +150,7 @@ function videoRow(video) {
   checkbox.type = "checkbox";
   checkbox.className = "video-selected";
   checkbox.checked = video.selected !== false;
-  checkbox.setAttribute("aria-label", `Download ${video.title || video.id}`);
+  checkbox.setAttribute("aria-label", video.title || video.id);
   checkLabel.append(checkbox);
 
   const info = document.createElement("div");
@@ -195,7 +203,7 @@ function videoRow(video) {
 
   checkbox.addEventListener("change", () => {
     persistVisibleEdits();
-    updateStatus();
+    updateSelectionUi();
   });
   start.addEventListener("change", persistVisibleEdits);
   end.addEventListener("change", persistVisibleEdits);
@@ -243,9 +251,60 @@ function renderJob(payload) {
   SermonBotPipeline.markCurrentVideoStep(payload);
 }
 
+function isSelected(video) {
+  return video.selected !== false;
+}
+
+function currentPageVideos() {
+  const matches = filteredVideos();
+  const size = pageSizeEl.value === "all" ? Math.max(matches.length, 1) : pageSize();
+  const start = page * size;
+  return matches.slice(start, start + size);
+}
+
+function matchingSelectionState() {
+  const matches = filteredVideos();
+  const selectedCount = matches.filter(isSelected).length;
+  return {
+    matches,
+    selectedCount,
+    all: matches.length > 0 && selectedCount === matches.length,
+    none: selectedCount === 0,
+    partial: selectedCount > 0 && selectedCount < matches.length,
+  };
+}
+
+function updateBulkBar() {
+  const hasList = videos.length > 0;
+  bulkBar.classList.toggle("hidden", !hasList);
+  if (!hasList) {
+    selectMatchingBox.checked = false;
+    selectMatchingBox.indeterminate = false;
+    return;
+  }
+  const selected = videos.filter(isSelected).length;
+  const shown = filteredVideos().length;
+  selectedCountEl.textContent = `${selected} selected`;
+  shownCountEl.textContent = `${shown} shown of ${videos.length} video${videos.length === 1 ? "" : "s"}`;
+
+  const { matches, all, none, partial } = matchingSelectionState();
+  selectMatchingBox.checked = all;
+  selectMatchingBox.indeterminate = partial;
+  selectMatchingBox.disabled = matches.length === 0;
+
+  const pageVideos = currentPageVideos();
+  const pageSelected = pageVideos.filter(isSelected).length;
+  checkPageBtn.disabled = pageVideos.length === 0 || pageSelected === pageVideos.length;
+  uncheckPageBtn.disabled = pageSelected === 0;
+  checkMatchingBtn.disabled = matches.length === 0 || all;
+  uncheckMatchingBtn.disabled = none;
+  uncheckAllBtn.disabled = selected === 0;
+  uncheckArchiveBtn.disabled = !videos.some((video) => video.already_downloaded && isSelected(video));
+}
+
 function updateStatus() {
   const matches = filteredVideos();
-  const selected = videos.filter((video) => video.selected !== false).length;
+  const selected = videos.filter(isSelected).length;
   if (!videos.length) {
     return;
   }
@@ -256,7 +315,18 @@ function updateStatus() {
   const extra = undated
     ? ` ${undated} video${undated === 1 ? "" : "s"} without a listing date ${undated === 1 ? "is" : "are"} hidden while a date range is set.`
     : "";
-  statusEl.textContent = `${shown} shown of ${videos.length} video${videos.length === 1 ? "" : "s"}, ${selected} checked. Uncheck any you do not want. Empty start uses the beginning of the recording. Empty end uses the end of the recording.${extra}`;
+  statusEl.textContent = `${shown} shown of ${videos.length} video${videos.length === 1 ? "" : "s"}, ${selected} selected. Uncheck any you do not want. Empty start uses the beginning of the recording. Empty end uses the end of the recording.${extra}`;
+}
+
+function updateSelectionUi() {
+  updateStatus();
+  updateBulkBar();
+}
+
+function applyBulkSelection(mutate) {
+  persistVisibleEdits();
+  mutate();
+  renderPage({ persist: false });
 }
 
 function renderPage({ persist = true } = {}) {
@@ -282,6 +352,7 @@ function renderPage({ persist = true } = {}) {
   toolbar.classList.toggle("hidden", !hasList);
   filtersEl.classList.toggle("hidden", !hasList);
   pagerEl.classList.toggle("hidden", !hasList);
+  bulkBar.classList.toggle("hidden", !hasList);
   pagePrevBtn.disabled = page <= 0;
   pageNextBtn.disabled = page >= pages - 1;
   if (!matches.length && hasList) {
@@ -293,7 +364,7 @@ function renderPage({ persist = true } = {}) {
   } else {
     pageLabel.textContent = "";
   }
-  updateStatus();
+  updateSelectionUi();
 }
 
 function render(payload) {
@@ -309,6 +380,7 @@ function render(payload) {
     toolbar.classList.add("hidden");
     filtersEl.classList.add("hidden");
     pagerEl.classList.add("hidden");
+    bulkBar.classList.add("hidden");
     listEl.replaceChildren();
     statusEl.textContent = "No videos found at that URL.";
     return;
@@ -353,6 +425,7 @@ async function listVideos(url) {
   toolbar.classList.add("hidden");
   filtersEl.classList.add("hidden");
   pagerEl.classList.add("hidden");
+  bulkBar.classList.add("hidden");
   listEl.replaceChildren();
   jobPanel.classList.remove("hidden");
   jobStep.textContent = "Listing videos…";
@@ -447,20 +520,63 @@ form.addEventListener("submit", (event) => {
   });
 });
 
-selectAllBtn.addEventListener("click", () => {
-  persistVisibleEdits();
-  for (const video of filteredVideos()) {
-    video.selected = true;
-  }
-  renderPage({ persist: false });
+selectMatchingBox.addEventListener("change", () => {
+  const shouldSelect = selectMatchingBox.checked;
+  applyBulkSelection(() => {
+    for (const video of filteredVideos()) {
+      video.selected = shouldSelect;
+    }
+  });
 });
 
-selectNoneBtn.addEventListener("click", () => {
-  persistVisibleEdits();
-  for (const video of filteredVideos()) {
-    video.selected = false;
-  }
-  renderPage({ persist: false });
+checkPageBtn.addEventListener("click", () => {
+  applyBulkSelection(() => {
+    for (const video of currentPageVideos()) {
+      video.selected = true;
+    }
+  });
+});
+
+uncheckPageBtn.addEventListener("click", () => {
+  applyBulkSelection(() => {
+    for (const video of currentPageVideos()) {
+      video.selected = false;
+    }
+  });
+});
+
+checkMatchingBtn.addEventListener("click", () => {
+  applyBulkSelection(() => {
+    for (const video of filteredVideos()) {
+      video.selected = true;
+    }
+  });
+});
+
+uncheckMatchingBtn.addEventListener("click", () => {
+  applyBulkSelection(() => {
+    for (const video of filteredVideos()) {
+      video.selected = false;
+    }
+  });
+});
+
+uncheckAllBtn.addEventListener("click", () => {
+  applyBulkSelection(() => {
+    for (const video of videos) {
+      video.selected = false;
+    }
+  });
+});
+
+uncheckArchiveBtn.addEventListener("click", () => {
+  applyBulkSelection(() => {
+    for (const video of videos) {
+      if (video.already_downloaded) {
+        video.selected = false;
+      }
+    }
+  });
 });
 
 saveBtn.addEventListener("click", () => {
