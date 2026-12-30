@@ -10,6 +10,7 @@ build/
 # Local sermon archive. Sermon audio, transcripts, and reports stay off GitHub.
 archive/
 archive/sermons/
+archive/transcribe.status.json
 /sermons/
 *.sqlite
 .DS_Store

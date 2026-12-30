@@ -18,6 +18,7 @@ const diffPanel = document.getElementById("diff-panel");
 const diffList = document.getElementById("diff-list");
 const diffPage = document.getElementById("diff-page");
 const videoActionsEl = document.getElementById("video-actions");
+const transcribeBannerEl = document.getElementById("transcribe-banner");
 
 let sermon = null;
 let working = null;
@@ -496,7 +497,53 @@ window.addEventListener("beforeunload", (event) => {
   event.returnValue = "";
 });
 
+function formatClock(seconds) {
+  if (seconds == null || Number.isNaN(Number(seconds))) {
+    return "--:--";
+  }
+  const total = Math.max(0, Math.floor(Number(seconds)));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const mm = String(minutes).padStart(2, "0");
+  const ss = String(secs).padStart(2, "0");
+  return hours ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function transcribeBannerText(status) {
+  const title = status.title || status.sermon_id || "sermon";
+  const index = status.index || 0;
+  const total = status.total || 0;
+  const pass = status.pass_number || 1;
+  return `Transcribing ${index}/${total}  ${title}, ${formatClock(status.audio_position)} / ${formatClock(status.duration)}, pass ${pass}`;
+}
+
+function renderEditorTranscribeBanner(status) {
+  if (!transcribeBannerEl) {
+    return;
+  }
+  const running = status && status.status === "running" && status.sermon_id === sermonId;
+  if (!running) {
+    transcribeBannerEl.textContent = "";
+    transcribeBannerEl.classList.add("hidden");
+    return;
+  }
+  transcribeBannerEl.textContent = transcribeBannerText(status);
+  transcribeBannerEl.classList.remove("hidden");
+}
+
+async function pollTranscribeStatus() {
+  try {
+    const response = await fetch("/api/transcribe/status");
+    renderEditorTranscribeBanner(await response.json());
+  } catch (error) {
+    renderEditorTranscribeBanner({ status: "idle" });
+  }
+}
+
 load().catch((error) => {
   titleEl.textContent = "Could not load sermon";
   setSaveStatus(error.message);
 });
+pollTranscribeStatus();
+setInterval(pollTranscribeStatus, 1000);
