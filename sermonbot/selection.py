@@ -192,8 +192,9 @@ def apply_saved_choices(archive: Path, videos: list[dict[str, Any]], *, url: str
         filled = dict(video)
         if folder is not None:
             info = read_source_info(folder)
-            if not filled.get("upload_date"):
-                filled["upload_date"] = listed_upload_date(info) or info.get("upload_date")
+            archive_date = listed_upload_date(info) or info.get("upload_date")
+            if archive_date:
+                filled["upload_date"] = archive_date
             if not filled.get("channel") and info.get("channel"):
                 filled["channel"] = info.get("channel")
             if filled.get("duration") is None and info.get("duration") is not None:

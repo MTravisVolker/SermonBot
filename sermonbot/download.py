@@ -238,6 +238,9 @@ class YtDlpRunner:
             **self._base_opts(),
             "extract_flat": "in_playlist",
             "skip_download": True,
+            # Channel tabs omit upload_date. This fills an approximate timestamp
+            # from YouTube's relative text, including "Streamed 2 years ago".
+            "extractor_args": {"youtubetab": {"approximate_date": [""]}},
         }
         logger = self._logger()
         if logger is not None:
