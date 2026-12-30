@@ -148,6 +148,7 @@ def test_remaining_steps_on_undownloaded_video_runs_full_machine_pipeline(archiv
         assert "first transcription" in messages
         assert "second transcription" in messages
         assert "writing differences" in messages
+        assert "Leaving out" not in messages
         assert runner.downloads == ["https://www.youtube.com/watch?v=abcdefghijk"]
         folder = find_sermon_folder(archive, "abcdefghijk")
         assert folder is not None

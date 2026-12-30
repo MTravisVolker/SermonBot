@@ -510,7 +510,6 @@ def download_url(
         video_id = str(entry.get("id") or "")
         title = entry.get("title") or video_id or url
         if allowed is not None and video_id not in allowed:
-            _notify(progress, f"Leaving out unchecked video: {title}")
             finish_item(
                 {
                     "id": video_id,
