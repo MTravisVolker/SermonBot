@@ -241,7 +241,35 @@ audio { width: 100%; }
   font-size: 0.88rem;
 }
 .video-times label { display: flex; flex-direction: column; gap: 0.2rem; color: var(--muted); }
-.video-times input { width: 7.5rem; }
+.video-times input { width: 11.5rem; }
+.pipeline-block {
+  margin-top: 0.45rem;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.88rem;
+}
+.pipeline-completed, .pipeline-current, .pipeline-next, .pipeline-trim {
+  margin: 0.15rem 0;
+}
+.pipeline-next { font-weight: 650; color: var(--ink); }
+.pipeline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+}
+.sermon-row, .video-row { align-items: start; }
+.library .job-panel, .editor .job-panel, .diff-page .job-panel, .pipeline-panel {
+  width: min(980px, calc(100% - 2rem));
+  margin-left: auto;
+  margin-right: auto;
+}
+.pipeline-panel {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.9rem 1rem;
+  margin-top: 0.8rem;
+}
 @media (max-width: 700px) {
   h1 { font-size: 1.4rem; }
   .transcript { font-size: 1.1rem; }

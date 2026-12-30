@@ -99,7 +99,7 @@ def _prepare_input_record(folder: Path) -> dict:
 
 
 def prepare_folder(folder: Path, *, force: bool = False) -> dict[str, Any]:
-    from sermonbot.trim import audio_duration, prepare_input_path
+    from sermonbot.trim import audio_duration, load_trim, normalize_trim, prepare_input_path
 
     source = source_audio_path(folder)
     if source is None:
@@ -108,8 +108,12 @@ def prepare_folder(folder: Path, *, force: bool = False) -> dict[str, Any]:
     play = folder / AUDIO_PLAY
     asr = folder / AUDIO_ASR
     previous = _prepare_input_record(folder)
+    trim = load_trim(folder) or normalize_trim()
     input_changed = previous.get("file") != prepared_from.name
-    rebuild = force or input_changed
+    trim_changed = previous.get("start") != trim.get("start") or previous.get("end") != trim.get("end")
+    if previous and "start" not in previous and "end" not in previous:
+        trim_changed = True
+    rebuild = force or input_changed or trim_changed
     if rebuild or not play.is_file():
         run_ffmpeg(
             [
@@ -141,7 +145,17 @@ def prepare_folder(folder: Path, *, force: bool = False) -> dict[str, Any]:
             ]
         )
     (folder / PREPARE_INPUT).write_text(
-        json.dumps({"file": prepared_from.name}, indent=2) + "\n",
+        json.dumps(
+            {
+                "file": prepared_from.name,
+                "start": trim.get("start"),
+                "end": trim.get("end"),
+                "start_input": trim.get("start_input") or "",
+                "end_input": trim.get("end_input") or "",
+            },
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
     outputs = {"source": source, "play": play, "asr": asr, "input": prepared_from}
