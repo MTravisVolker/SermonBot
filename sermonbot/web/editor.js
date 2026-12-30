@@ -28,6 +28,9 @@ let dirty = false;
 let saveTimer = null;
 let findIndex = -1;
 let editing = false;
+let saveInFlight = false;
+let saveAgain = false;
+let editRevision = 0;
 const AUTOSAVE_MS = 800;
 
 function clone(value) {
@@ -42,6 +45,10 @@ function allWords() {
     }
   }
   return words;
+}
+
+function wordByIndex(index) {
+  return allWords()[index] || null;
 }
 
 function wordNodes() {
@@ -72,6 +79,7 @@ function setSaveStatus(text) {
 
 function markDirty() {
   dirty = true;
+  editRevision += 1;
   setSaveStatus("Unsaved changes");
   scheduleSave();
 }
@@ -88,25 +96,51 @@ async function saveNow() {
     return;
   }
   clearTimeout(saveTimer);
+  if (saveInFlight) {
+    saveAgain = true;
+    return;
+  }
+  saveInFlight = true;
+  const revision = editRevision;
   setSaveStatus("Saving…");
-  const response = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}/corrected`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(working),
-  });
-  const payload = await response.json();
-  if (!response.ok) {
-    throw new Error(payload.error || "Save failed");
+  try {
+    const response = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}/corrected`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(working),
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(payload.error || "Save failed");
+    }
+    if (editRevision !== revision) {
+      dirty = true;
+      saveAgain = true;
+    } else {
+      if (payload.working) {
+        working = clone(payload.working);
+      }
+      dirty = false;
+      if (!editing) {
+        render();
+      }
+    }
+    if (sermon) {
+      sermon.source = "corrected";
+    }
+    metaEl.textContent = [sermon?.channel || sermon?.info?.channel, sermon?.upload_date || sermon?.info?.upload_date, "corrected transcript"]
+      .filter(Boolean)
+      .join(" · ");
+    if (!dirty) {
+      setSaveStatus(`Saved ${payload.updated_at || ""}`.trim());
+    }
+  } finally {
+    saveInFlight = false;
+    if (saveAgain) {
+      saveAgain = false;
+      scheduleSave();
+    }
   }
-  working = payload.working || working;
-  dirty = false;
-  if (sermon) {
-    sermon.source = "corrected";
-  }
-  metaEl.textContent = [sermon?.channel || sermon?.info?.channel, sermon?.upload_date || sermon?.info?.upload_date, "corrected transcript"]
-    .filter(Boolean)
-    .join(" · ");
-  setSaveStatus(`Saved ${payload.updated_at || ""}`.trim());
 }
 
 function render() {
@@ -132,7 +166,7 @@ function render() {
       span.addEventListener("click", () => playFromWord(word, span));
       span.addEventListener("dblclick", (event) => {
         event.preventDefault();
-        beginEdit(span, word);
+        beginEdit(span);
       });
       p.append(span, document.createTextNode(" "));
       wordCounter += 1;
@@ -169,8 +203,13 @@ function currentWordNode(time) {
   return null;
 }
 
-function beginEdit(span, word) {
+function beginEdit(span) {
   if (editing) {
+    return;
+  }
+  const index = Number(span.dataset.index);
+  const word = wordByIndex(index);
+  if (!word) {
     return;
   }
   editing = true;
@@ -186,11 +225,12 @@ function beginEdit(span, word) {
       return;
     }
     editing = false;
+    const live = wordByIndex(index);
     const next = input.value.trim();
-    if (commit && next && next !== word.word) {
-      word.word = next;
-      word.edited = true;
-      delete word.probability;
+    if (commit && live && next && next !== live.word) {
+      live.word = next;
+      live.edited = true;
+      delete live.probability;
       markDirty();
     }
     render();

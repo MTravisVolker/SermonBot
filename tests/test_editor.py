@@ -78,6 +78,23 @@ def test_editor_save_keeps_machine_transcript_and_writes_exports(archive: Path) 
         assert row["status"] == "corrected"
         assert row["has_corrected"] == 1
         assert search_sermons(archive, "Peace")
+
+        status, _, body = fetch(f"{base}/api/sermons/dQw4w9WgXcQ")
+        working = json.loads(body)["working"]
+        working["segments"][1]["words"][1]["word"] = "Pauline"
+        working["segments"][1]["words"][1]["edited"] = True
+        status, _, body = fetch(
+            f"{base}/api/sermons/dQw4w9WgXcQ/corrected",
+            data=json.dumps(working).encode("utf-8"),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        corrected = load_corrected(folder)
+        assert corrected is not None
+        assert corrected["segments"][0]["words"][2]["word"] == "Peace"
+        assert corrected["segments"][1]["words"][1]["word"] == "Pauline"
+        assert (folder / MACHINE_TRANSCRIPT).read_bytes() == machine_before
     finally:
         server.shutdown()
         server.server_close()
@@ -193,8 +210,14 @@ def test_editor_fills_missing_catalog_title_from_source_info(archive: Path) -> N
 
         status, _, script = fetch(f"{base}/static/editor.js")
         assert status == 200
-        load_fn = script.decode("utf-8").split("async function load()", 1)[1]
+        source = script.decode("utf-8")
+        load_fn = source.split("async function load()", 1)[1]
         assert load_fn.index("if (payload.has_audio)") < load_fn.index("This sermon does not have a transcript yet.")
+        save_fn = source.split("async function saveNow()", 1)[1].split("function render()", 1)[0]
+        assert "clone(payload.working)" in save_fn
+        assert "render()" in save_fn
+        assert "editRevision !== revision" in save_fn
+        assert "wordByIndex" in source
     finally:
         server.shutdown()
         server.server_close()
