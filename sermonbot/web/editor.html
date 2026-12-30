@@ -15,11 +15,23 @@
       <div id="video-actions" class="video-actions"></div>
       <p id="page-error" class="status action-error hidden"></p>
       <p id="transcribe-banner" class="transcribe-banner hidden" role="status"></p>
+      <div id="pipeline-panel" class="pipeline-panel"></div>
     </div>
     <div class="save-state">
       <span id="save-status">Loading</span>
     </div>
   </header>
+
+  <section id="job-panel" class="job-panel hidden" aria-live="polite">
+    <p id="job-step" class="job-step"></p>
+    <div id="job-progress" class="job-progress hidden">
+      <div class="job-progress-track">
+        <div id="job-progress-bar" class="job-progress-bar"></div>
+      </div>
+      <p id="job-progress-label" class="job-progress-label"></p>
+    </div>
+    <ol id="job-log" class="job-log"></ol>
+  </section>
 
   <section class="player-panel">
     <audio id="audio" controls preload="auto"></audio>
@@ -84,6 +96,7 @@
   </aside>
 
   <script src="/static/video-actions.js"></script>
+  <script src="/static/pipeline.js"></script>
   <script src="/static/editor.js"></script>
 </body>
 </html>

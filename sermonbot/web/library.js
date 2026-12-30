@@ -63,11 +63,17 @@ async function pollTranscribeStatus() {
   renderTranscribeBanner();
 }
 
+function jobView(payload) {
+  SermonBotPipeline.renderJobPanel(payload, SermonBotPipeline.jobElements());
+}
+
 function sermonItem(sermon) {
   const li = document.createElement("li");
   li.dataset.sermonId = sermon.id;
   const row = document.createElement("div");
   row.className = "sermon-row";
+  const main = document.createElement("div");
+  main.className = "sermon-main";
   const link = document.createElement("a");
   link.className = "sermon-open";
   link.href = `/sermon/${encodeURIComponent(sermon.id)}`;
@@ -84,8 +90,18 @@ function sermonItem(sermon) {
   ].filter(Boolean);
   meta.textContent = bits.join(" · ");
   link.append(title, meta);
+  main.append(
+    link,
+    SermonBotPipeline.pipelineBlock(sermon, {
+      onRunRemaining: (videoId, button) => {
+        runRemaining(videoId, button).catch((error) => {
+          statusEl.textContent = error.message;
+        });
+      },
+    }),
+  );
   const hasFolder = Boolean(sermon.folder);
-  row.append(link, SermonBotActions.videoActions(sermon.id, sermon.url, hasFolder));
+  row.append(main, SermonBotActions.videoActions(sermon.id, sermon.url, hasFolder));
   li.append(row);
   return li;
 }
@@ -109,6 +125,21 @@ async function load(query) {
   renderTranscribeBanner();
 }
 
+async function runRemaining(videoId) {
+  statusEl.textContent = "Running remaining steps…";
+  await SermonBotPipeline.startSermonRemaining(videoId);
+  const job = await SermonBotPipeline.pollPipelineJob((payload) => {
+    jobView(payload);
+    statusEl.textContent = payload.message || "Working…";
+  });
+  const query = searchEl.value.trim();
+  await load(query);
+  if (job.status === "error") {
+    throw new Error(job.message || "Remaining steps failed.");
+  }
+  statusEl.textContent = job.message || job.status;
+}
+
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const query = searchEl.value.trim();
@@ -122,3 +153,15 @@ searchEl.value = initial;
 load(initial);
 pollTranscribeStatus();
 setInterval(pollTranscribeStatus, 1000);
+fetch("/api/pipeline/status")
+  .then((response) => response.json())
+  .then((payload) => {
+    if (payload.status === "running" || (payload.messages || []).length) {
+      jobView(payload);
+    }
+    if (payload.status === "running") {
+      return SermonBotPipeline.pollPipelineJob(jobView).then(() => load(searchEl.value.trim()));
+    }
+    return null;
+  })
+  .catch(() => {});

@@ -7,6 +7,7 @@ const statusEl = document.getElementById("status");
 const listEl = document.getElementById("diff-list");
 const editorLink = document.getElementById("editor-link");
 const videoActionsEl = document.getElementById("video-actions");
+const pipelinePanel = document.getElementById("pipeline-panel");
 
 function stamp(item) {
   return item.timestamp || "no timestamp";
@@ -62,6 +63,17 @@ async function load() {
       ),
     );
   }
+  if (pipelinePanel) {
+    pipelinePanel.replaceChildren(
+      SermonBotPipeline.pipelineBlock(sermon, {
+        onRunRemaining: (videoId) => {
+          runRemaining(videoId).catch((error) => {
+            statusEl.textContent = error.message;
+          });
+        },
+      }),
+    );
+  }
   metaEl.textContent = [sermon.channel || sermon.info?.channel, sermon.upload_date || sermon.info?.upload_date, "first pass vs second pass"]
     .filter(Boolean)
     .join(" · ");
@@ -76,6 +88,19 @@ async function load() {
     return;
   }
   renderDiff(payload);
+}
+
+async function runRemaining(videoId) {
+  statusEl.textContent = "Running remaining steps…";
+  await SermonBotPipeline.startSermonRemaining(videoId);
+  const job = await SermonBotPipeline.pollPipelineJob((payload) => {
+    SermonBotPipeline.renderJobPanel(payload, SermonBotPipeline.jobElements());
+    statusEl.textContent = payload.message || "Working…";
+  });
+  await load();
+  if (job.status === "error") {
+    throw new Error(job.message || "Remaining steps failed.");
+  }
 }
 
 load().catch((error) => {

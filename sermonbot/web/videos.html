@@ -12,7 +12,7 @@
       <p class="eyebrow"><a href="/">Archive</a></p>
       <h1>Choose videos</h1>
     </div>
-    <p class="hint">Listing reads titles only. Audio is downloaded after you choose.</p>
+    <p class="hint">Listing reads titles only. Check the videos to process, set trim times if needed, then run remaining steps. Empty start uses the beginning of the recording. Empty end uses the end of the recording.</p>
   </header>
 
   <form id="list-form" class="search-row">
@@ -34,6 +34,7 @@
   <div id="toolbar" class="search-row hidden">
     <button id="save-selection" type="button">Save selection</button>
     <button id="download-selected" type="button">Download selected</button>
+    <button id="run-remaining" type="button">Run remaining steps</button>
   </div>
 
   <form id="filters" class="filter-panel hidden">
@@ -110,6 +111,7 @@
   <ul id="video-list" class="sermon-list video-list"></ul>
 
   <script src="/static/video-actions.js"></script>
+  <script src="/static/pipeline.js"></script>
   <script src="/static/videos.js"></script>
 </body>
 </html>

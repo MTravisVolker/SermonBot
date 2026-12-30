@@ -5,6 +5,7 @@ const form = document.getElementById("list-form");
 const toolbar = document.getElementById("toolbar");
 const saveBtn = document.getElementById("save-selection");
 const downloadBtn = document.getElementById("download-selected");
+const remainingBtn = document.getElementById("run-remaining");
 const bulkBar = document.getElementById("bulk-bar");
 const selectMatchingBox = document.getElementById("select-matching");
 const selectedCountEl = document.getElementById("selected-count");
@@ -167,7 +168,16 @@ function videoRow(video) {
     video.already_downloaded ? "already in archive" : null,
   ].filter(Boolean);
   meta.textContent = bits.join(" · ");
-  info.append(title, meta, SermonBotActions.videoActions(video.id, video.url, Boolean(video.already_downloaded)));
+  info.append(
+    title,
+    meta,
+    SermonBotPipeline.pipelineBlock(video, {
+      start: video.start || "",
+      end: video.end || "",
+      allowRemaining: false,
+    }),
+    SermonBotActions.videoActions(video.id, video.url, Boolean(video.already_downloaded)),
+  );
 
   const times = document.createElement("div");
   times.className = "video-times";
@@ -176,7 +186,7 @@ function videoRow(video) {
   const start = document.createElement("input");
   start.type = "text";
   start.className = "video-start";
-  start.placeholder = "beginning";
+  start.placeholder = "beginning of recording";
   start.value = video.start || "";
   start.setAttribute("aria-label", `Start time for ${video.title || video.id}`);
   startLabel.append(start);
@@ -185,7 +195,7 @@ function videoRow(video) {
   const end = document.createElement("input");
   end.type = "text";
   end.className = "video-end";
-  end.placeholder = "end";
+  end.placeholder = "end of recording";
   end.value = video.end || "";
   end.setAttribute("aria-label", `End time for ${video.title || video.id}`);
   endLabel.append(end);
@@ -230,31 +240,15 @@ function honestProgress(progress) {
 }
 
 function renderJob(payload) {
-  const running = payload.status === "running";
-  const hasMessages = Boolean((payload.messages || []).length || payload.message);
-  if (!running && !hasMessages) {
-    jobPanel.classList.add("hidden");
-    return;
-  }
-  jobPanel.classList.remove("hidden");
-  jobStep.textContent = payload.message || payload.status || "";
-  const progress = honestProgress(payload.progress);
-  if (progress && payload.kind === "download") {
-    jobProgress.classList.remove("hidden");
-    const percent = Math.round((progress.done / progress.total) * 100);
-    jobProgressBar.style.width = `${percent}%`;
-    jobProgressLabel.textContent = `${progress.done} of ${progress.total} selected videos finished`;
-  } else {
-    jobProgress.classList.add("hidden");
-    jobProgressBar.style.width = "0%";
-    jobProgressLabel.textContent = "";
-  }
-  jobLog.replaceChildren();
-  for (const line of payload.messages || []) {
-    const item = document.createElement("li");
-    item.textContent = line;
-    jobLog.append(item);
-  }
+  SermonBotPipeline.renderJobPanel(payload, {
+    panel: jobPanel,
+    step: jobStep,
+    progress: jobProgress,
+    bar: jobProgressBar,
+    label: jobProgressLabel,
+    log: jobLog,
+  });
+  SermonBotPipeline.markCurrentVideoStep(payload);
 }
 
 function isSelected(video) {
@@ -321,7 +315,7 @@ function updateStatus() {
   const extra = undated
     ? ` ${undated} video${undated === 1 ? "" : "s"} without a listing date ${undated === 1 ? "is" : "are"} hidden while a date range is set.`
     : "";
-  statusEl.textContent = `${shown} shown of ${videos.length} video${videos.length === 1 ? "" : "s"}, ${selected} selected. Uncheck any you do not want. Empty start keeps the beginning. Empty end keeps the end.${extra}`;
+  statusEl.textContent = `${shown} shown of ${videos.length} video${videos.length === 1 ? "" : "s"}, ${selected} selected. Uncheck any you do not want. Empty start uses the beginning of the recording. Empty end uses the end of the recording.${extra}`;
 }
 
 function updateSelectionUi() {
@@ -415,6 +409,9 @@ async function pollJob() {
     renderJob(payload);
     if (payload.status !== "running") {
       downloadBtn.disabled = false;
+      if (remainingBtn) {
+        remainingBtn.disabled = false;
+      }
       return payload;
     }
     statusEl.textContent = payload.message || "Working…";
@@ -462,6 +459,9 @@ async function saveSelection() {
 
 async function downloadSelected() {
   downloadBtn.disabled = true;
+  if (remainingBtn) {
+    remainingBtn.disabled = true;
+  }
   statusEl.textContent = "Saving selection and starting download…";
   const payload = collectSelection();
   const response = await fetch("/api/videos/download", {
@@ -473,6 +473,31 @@ async function downloadSelected() {
   const job = await pollJob();
   if (job.status === "error") {
     throw new Error(job.message || "Download failed.");
+  }
+  statusEl.textContent = job.message || job.status;
+}
+
+async function runRemainingSelected() {
+  downloadBtn.disabled = true;
+  remainingBtn.disabled = true;
+  statusEl.textContent = "Saving selection and running remaining steps…";
+  const payload = collectSelection();
+  const response = await fetch("/api/videos/remaining", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  await readJson(response);
+  const job = await pollJob();
+  if (currentUrl) {
+    const listed = await fetch(`/api/videos?url=${encodeURIComponent(currentUrl)}`);
+    const listedPayload = await listed.json();
+    if (listed.ok) {
+      render(listedPayload);
+    }
+  }
+  if (job.status === "error") {
+    throw new Error(job.message || "Remaining steps failed.");
   }
   statusEl.textContent = job.message || job.status;
 }
@@ -563,6 +588,17 @@ saveBtn.addEventListener("click", () => {
 downloadBtn.addEventListener("click", () => {
   downloadSelected().catch((error) => {
     downloadBtn.disabled = false;
+    if (remainingBtn) {
+      remainingBtn.disabled = false;
+    }
+    statusEl.textContent = error.message;
+  });
+});
+
+remainingBtn.addEventListener("click", () => {
+  runRemainingSelected().catch((error) => {
+    downloadBtn.disabled = false;
+    remainingBtn.disabled = false;
     statusEl.textContent = error.message;
   });
 });

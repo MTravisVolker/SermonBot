@@ -18,6 +18,7 @@ const diffPanel = document.getElementById("diff-panel");
 const diffList = document.getElementById("diff-list");
 const diffPage = document.getElementById("diff-page");
 const videoActionsEl = document.getElementById("video-actions");
+const pipelinePanel = document.getElementById("pipeline-panel");
 const transcribeBannerEl = document.getElementById("transcribe-banner");
 
 let sermon = null;
@@ -376,6 +377,37 @@ function showMachine() {
   machineText.textContent = lines.join("\n\n");
 }
 
+function renderPipeline(payload, currentStep) {
+  if (!pipelinePanel) {
+    return;
+  }
+  pipelinePanel.replaceChildren(
+    SermonBotPipeline.pipelineBlock(payload, {
+      currentStep,
+      onRunRemaining: (videoId) => {
+        runRemaining(videoId).catch((error) => setSaveStatus(error.message));
+      },
+    }),
+  );
+}
+
+async function runRemaining(videoId) {
+  setSaveStatus("Running remaining steps…");
+  await SermonBotPipeline.startSermonRemaining(videoId);
+  const job = await SermonBotPipeline.pollPipelineJob((status) => {
+    SermonBotPipeline.renderJobPanel(status, SermonBotPipeline.jobElements());
+    setSaveStatus(status.message || "Working…");
+    if (sermon) {
+      renderPipeline(sermon, status.step || "");
+    }
+  });
+  await load();
+  if (job.status === "error") {
+    throw new Error(job.message || "Remaining steps failed.");
+  }
+  setSaveStatus(job.message || "Remaining steps finished");
+}
+
 function sermonTitle(payload) {
   return payload.title || payload.catalog?.title || payload.info?.title || sermonId;
 }
@@ -412,6 +444,7 @@ async function load() {
       ),
     );
   }
+  renderPipeline(payload);
   if (payload.has_audio) {
     audio.src = `/api/sermons/${encodeURIComponent(sermonId)}/audio`;
   } else {
