@@ -6,8 +6,10 @@ import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from sermonbot.catalog import get_sermon, refresh_from_folder
 from sermonbot.editor_server import make_server
-from sermonbot.paths import find_sermon_folder
+from sermonbot.paths import AUDIO_ASR, AUDIO_PLAY, find_sermon_folder
+from tests.conftest import add_sermon
 from tests.test_download import FakeRunner
 
 
@@ -175,3 +177,57 @@ def test_download_job_reports_selected_video_progress(archive: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_videos_download_refreshes_catalog_status_after_prepare(archive: Path) -> None:
+    stale = add_sermon(archive, video_id="abcdefghijk", title="Already saved stale", with_audio=False)
+    refresh_from_folder(
+        archive,
+        "abcdefghijk",
+        stale,
+        title="Already saved stale",
+        status="downloaded",
+    )
+    assert get_sermon(archive, "abcdefghijk")["status"] == "downloaded"
+
+    runner = FakeRunner()
+    server, base = start_server(archive, runner)
+    try:
+        selection = {
+            "url": "https://www.youtube.com/playlist?list=PLtest",
+            "videos": [
+                {"id": "dQw4w9WgXcQ", "selected": True, "start": "", "end": ""},
+                {"id": "abcdefghijk", "selected": True, "start": "", "end": ""},
+            ],
+        }
+        status, _, body = fetch(
+            f"{base}/api/videos/download",
+            data=json.dumps(selection).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        job = _wait_for_job(base)
+        assert job["status"] == "done", job
+        statuses = {item["id"]: item["status"] for item in job["results"]}
+        assert statuses["dQw4w9WgXcQ"] == "downloaded"
+        assert statuses["abcdefghijk"] == "skipped"
+        assert "Prepared 2 sermon(s)." in job["message"]
+
+        downloaded = find_sermon_folder(archive, "dQw4w9WgXcQ")
+        skipped = find_sermon_folder(archive, "abcdefghijk")
+        assert downloaded is not None and skipped is not None
+        assert (downloaded / AUDIO_PLAY).is_file()
+        assert (downloaded / AUDIO_ASR).is_file()
+        assert (skipped / AUDIO_PLAY).is_file()
+        assert (skipped / AUDIO_ASR).is_file()
+
+        status, _, body = fetch(f"{base}/api/sermons")
+        assert status == 200
+        sermons = {item["id"]: item for item in json.loads(body)["sermons"]}
+        assert sermons["dQw4w9WgXcQ"]["status"] == "prepared"
+        assert sermons["abcdefghijk"]["status"] == "prepared"
+    finally:
+        server.shutdown()
+        server.server_close()
+
