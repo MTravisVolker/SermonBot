@@ -35,6 +35,20 @@ from sermonbot.transcript import (
 from sermonbot.trim import TrimError
 
 WEB_DIR = Path(__file__).parent / "web"
+JOB_MESSAGE_LIMIT = 40
+
+
+def idle_job() -> dict[str, Any]:
+    return {
+        "status": "idle",
+        "kind": "",
+        "message": "",
+        "messages": [],
+        "progress": None,
+        "url": "",
+        "videos": [],
+        "results": [],
+    }
 
 
 def _json_bytes(payload: Any, status: int = 200) -> tuple[int, bytes, str]:
@@ -79,7 +93,7 @@ class EditorHandler(BaseHTTPRequestHandler):
     runner: Any = None
     cookies: str | None = None
     cookies_from_browser: str | None = None
-    job: dict[str, Any] = {"status": "idle", "message": "", "results": []}
+    job: dict[str, Any] = idle_job()
     job_lock = threading.Lock()
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -152,9 +166,7 @@ class EditorHandler(BaseHTTPRequestHandler):
             self._send_json(saved)
             return
         if path == "/api/videos/status":
-            handler_cls = type(self)
-            with handler_cls.job_lock:
-                self._send_json(dict(handler_cls.job))
+            self._send_json(self._job_snapshot())
             return
         if path.startswith("/api/sermons/"):
             self._handle_sermon_get(path)
@@ -180,6 +192,9 @@ class EditorHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/videos/download":
             self._start_video_download()
+            return
+        if path == "/api/videos/list":
+            self._start_video_list()
             return
         self.do_PUT()
 
@@ -234,6 +249,57 @@ class EditorHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"error": "not found"}, 404)
 
+    def _job_snapshot(self) -> dict[str, Any]:
+        handler_cls = type(self)
+        with handler_cls.job_lock:
+            job = dict(handler_cls.job)
+            job["messages"] = list(job.get("messages") or [])
+            job["videos"] = list(job.get("videos") or [])
+            job["results"] = list(job.get("results") or [])
+            progress = job.get("progress")
+            job["progress"] = dict(progress) if isinstance(progress, dict) else None
+            return job
+
+    def _set_job(self, payload: dict[str, Any]) -> None:
+        handler_cls = type(self)
+        with handler_cls.job_lock:
+            handler_cls.job = payload
+
+    def _update_job(self, event: dict[str, Any]) -> None:
+        handler_cls = type(self)
+        message = str(event.get("message") or "").strip()
+        with handler_cls.job_lock:
+            job = dict(handler_cls.job)
+            messages = list(job.get("messages") or [])
+            if message:
+                if event.get("replace_last") and messages:
+                    messages[-1] = message
+                elif not messages or messages[-1] != message:
+                    messages.append(message)
+                job["messages"] = messages[-JOB_MESSAGE_LIMIT:]
+                job["message"] = message
+            if "progress" in event:
+                progress = event.get("progress")
+                job["progress"] = dict(progress) if isinstance(progress, dict) else None
+            handler_cls.job = job
+
+    def _begin_job(self, kind: str, message: str, *, url: str = "") -> bool:
+        handler_cls = type(self)
+        with handler_cls.job_lock:
+            if handler_cls.job.get("status") == "running":
+                return False
+            handler_cls.job = {
+                "status": "running",
+                "kind": kind,
+                "message": message,
+                "messages": [message],
+                "progress": None,
+                "url": url,
+                "videos": [],
+                "results": [],
+            }
+            return True
+
     def _list_videos(self, url: str) -> None:
         url = (url or "").strip()
         if not url:
@@ -255,6 +321,70 @@ class EditorHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"url": url, "videos": videos})
 
+    def _start_video_list(self) -> None:
+        try:
+            payload = self._read_json()
+        except json.JSONDecodeError as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        url = str(payload.get("url") or "").strip()
+        if not url:
+            saved = load_selection(self.archive)
+            url = str((saved or {}).get("url") or "")
+        if not url:
+            self._send_json({"error": "Paste a channel, playlist, or video URL."}, 400)
+            return
+        if not self._begin_job("list", "Listing videos…", url=url):
+            self._send_json({"error": "A listing or download is already running."}, 409)
+            return
+        thread = threading.Thread(target=self._run_video_list, args=(url,), daemon=True)
+        thread.start()
+        self._send_json({"ok": True, "status": "running", "kind": "list"})
+
+    def _run_video_list(self, url: str) -> None:
+        try:
+            videos = list_available_videos(
+                url,
+                self.archive,
+                runner=self.runner,
+                cookies=self.cookies,
+                cookies_from_browser=self.cookies_from_browser,
+                progress=self._update_job,
+            )
+            snapshot = self._job_snapshot()
+            message = f"Listed {len(videos)} video{'' if len(videos) == 1 else 's'}."
+            messages = list(snapshot.get("messages") or [])
+            if not messages or messages[-1] != message:
+                messages.append(message)
+            self._set_job(
+                {
+                    "status": "done",
+                    "kind": "list",
+                    "message": message,
+                    "messages": messages[-JOB_MESSAGE_LIMIT:],
+                    "progress": None,
+                    "url": url,
+                    "videos": videos,
+                    "results": [],
+                }
+            )
+        except Exception as exc:
+            snapshot = self._job_snapshot()
+            messages = list(snapshot.get("messages") or [])
+            messages.append(str(exc))
+            self._set_job(
+                {
+                    "status": "error",
+                    "kind": "list",
+                    "message": str(exc),
+                    "messages": messages[-JOB_MESSAGE_LIMIT:],
+                    "progress": None,
+                    "url": url,
+                    "videos": [],
+                    "results": [],
+                }
+            )
+
     def _save_video_selection(self) -> None:
         try:
             payload = self._read_json()
@@ -275,23 +405,33 @@ class EditorHandler(BaseHTTPRequestHandler):
         if not url:
             self._send_json({"error": "A channel, playlist, or video URL is required."}, 400)
             return
-        handler_cls = type(self)
-        with handler_cls.job_lock:
-            if handler_cls.job.get("status") == "running":
-                self._send_json({"error": "A download is already running."}, 409)
-                return
-            handler_cls.job = {"status": "running", "message": "Downloading selected videos…", "results": []}
+        if not self._begin_job("download", "Downloading selected videos…", url=url):
+            self._send_json({"error": "A listing or download is already running."}, 409)
+            return
         thread = threading.Thread(
             target=self._run_video_download,
             args=(url, saved),
             daemon=True,
         )
         thread.start()
-        self._send_json({"ok": True, "status": "running"})
+        self._send_json({"ok": True, "status": "running", "kind": "download"})
 
     def _run_video_download(self, url: str, selection: dict[str, Any]) -> None:
-        handler_cls = type(self)
         try:
+            prepared: list[str] = []
+
+            def after_item(item: dict[str, Any]) -> None:
+                if item.get("status") not in {"downloaded", "skipped"}:
+                    return
+                folder = Path(item["folder"]) if item.get("folder") else None
+                if folder is None:
+                    return
+                title = item.get("title") or item.get("id") or "sermon"
+                self._update_job({"message": f"Preparing {title}."})
+                prepare_folder(folder)
+                prepared.append(item["id"])
+                self._update_job({"message": f"Prepared {title}."})
+
             results = download_url(
                 url,
                 self.archive,
@@ -299,16 +439,9 @@ class EditorHandler(BaseHTTPRequestHandler):
                 cookies=self.cookies,
                 cookies_from_browser=self.cookies_from_browser,
                 selection=selection,
+                progress=self._update_job,
+                on_result=after_item,
             )
-            prepared = []
-            for item in results:
-                if item.get("status") not in {"downloaded", "skipped"}:
-                    continue
-                folder = Path(item["folder"]) if item.get("folder") else None
-                if folder is None:
-                    continue
-                prepare_folder(folder)
-                prepared.append(item["id"])
             downloaded = sum(1 for item in results if item["status"] == "downloaded")
             skipped = sum(1 for item in results if item["status"] == "skipped")
             unchecked = sum(1 for item in results if item["status"] == "unchecked")
@@ -316,11 +449,45 @@ class EditorHandler(BaseHTTPRequestHandler):
                 f"Downloaded {downloaded}, skipped {skipped}, left out {unchecked}. "
                 f"Prepared {len(prepared)} sermon(s)."
             )
-            with handler_cls.job_lock:
-                handler_cls.job = {"status": "done", "message": message, "results": results}
+            snapshot = self._job_snapshot()
+            messages = list(snapshot.get("messages") or [])
+            if not messages or messages[-1] != message:
+                messages.append(message)
+            total = snapshot.get("progress", {}) or {}
+            done_total = total.get("total")
+            progress = (
+                {"done": done_total, "total": done_total}
+                if isinstance(done_total, int) and done_total
+                else snapshot.get("progress")
+            )
+            self._set_job(
+                {
+                    "status": "done",
+                    "kind": "download",
+                    "message": message,
+                    "messages": messages[-JOB_MESSAGE_LIMIT:],
+                    "progress": progress,
+                    "url": url,
+                    "videos": [],
+                    "results": results,
+                }
+            )
         except Exception as exc:
-            with handler_cls.job_lock:
-                handler_cls.job = {"status": "error", "message": str(exc), "results": []}
+            snapshot = self._job_snapshot()
+            messages = list(snapshot.get("messages") or [])
+            messages.append(str(exc))
+            self._set_job(
+                {
+                    "status": "error",
+                    "kind": "download",
+                    "message": str(exc),
+                    "messages": messages[-JOB_MESSAGE_LIMIT:],
+                    "progress": snapshot.get("progress"),
+                    "url": url,
+                    "videos": [],
+                    "results": [],
+                }
+            )
 
     def _save_corrected(self, sermon_id: str) -> None:
         if not is_video_id(sermon_id):
@@ -432,7 +599,7 @@ def make_server(
     BoundHandler.runner = runner
     BoundHandler.cookies = cookies
     BoundHandler.cookies_from_browser = cookies_from_browser
-    BoundHandler.job = {"status": "idle", "message": "", "results": []}
+    BoundHandler.job = idle_job()
     BoundHandler.job_lock = threading.Lock()
     return ThreadingHTTPServer((host, port), BoundHandler)
 

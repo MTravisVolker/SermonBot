@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from sermonbot.catalog import read_source_info
 from sermonbot.channel import video_id_from_entry
 from sermonbot.download import (
     DownloadRunner,
@@ -13,8 +15,31 @@ from sermonbot.download import (
     already_downloaded,
     extract_youtube_id,
 )
-from sermonbot.paths import SELECTION_FILE, ensure_archive, find_sermon_folder
+from sermonbot.paths import SELECTION_FILE, ensure_archive, find_sermon_folder, format_upload_date
 from sermonbot.trim import TrimError, load_trim, normalize_trim, save_trim
+
+ProgressFn = Callable[[dict[str, Any]], None]
+
+
+def _notify(callback: ProgressFn | None, message: str, **extra: Any) -> None:
+    if callback is None:
+        return
+    callback({"message": message, **extra})
+
+
+def listed_upload_date(entry: dict[str, Any]) -> str | None:
+    raw = entry.get("upload_date") or entry.get("release_date")
+    if raw:
+        formatted = format_upload_date(str(raw))
+        if formatted != "unknown-date":
+            return formatted
+    stamp = entry.get("timestamp") or entry.get("release_timestamp")
+    try:
+        if stamp is not None and str(stamp).strip():
+            return datetime.fromtimestamp(int(stamp), tz=timezone.utc).strftime("%Y-%m-%d")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+    return None
 
 
 def selection_path(archive: Path) -> Path:
@@ -43,6 +68,11 @@ def listed_video(entry: dict[str, Any], fallback_url: str) -> dict[str, Any] | N
         duration_value = float(duration) if duration is not None else None
     except (TypeError, ValueError):
         duration_value = None
+    view_count = entry.get("view_count")
+    try:
+        view_value = int(view_count) if view_count is not None else None
+    except (TypeError, ValueError):
+        view_value = None
     return {
         "id": video_id,
         "title": entry.get("title") or video_id,
@@ -51,6 +81,8 @@ def listed_video(entry: dict[str, Any], fallback_url: str) -> dict[str, Any] | N
         "duration": duration_value,
         "live_status": entry.get("live_status"),
         "source_tab": entry.get("source_tab"),
+        "upload_date": listed_upload_date(entry),
+        "view_count": view_value,
     }
 
 
@@ -157,9 +189,18 @@ def apply_saved_choices(archive: Path, videos: list[dict[str, Any]], *, url: str
                 start = str(trim["start"])
             if not end and trim.get("end") is not None:
                 end = str(trim["end"])
+        filled = dict(video)
+        if folder is not None:
+            info = read_source_info(folder)
+            if not filled.get("upload_date"):
+                filled["upload_date"] = listed_upload_date(info) or info.get("upload_date")
+            if not filled.get("channel") and info.get("channel"):
+                filled["channel"] = info.get("channel")
+            if filled.get("duration") is None and info.get("duration") is not None:
+                filled["duration"] = info.get("duration")
         merged.append(
             {
-                **video,
+                **filled,
                 "selected": bool(choice.get("selected", True)),
                 "start": start,
                 "end": end,
@@ -176,11 +217,16 @@ def list_available_videos(
     runner: DownloadRunner | None = None,
     cookies: str | None = None,
     cookies_from_browser: str | None = None,
+    progress: ProgressFn | None = None,
 ) -> list[dict[str, Any]]:
     """List videos for a URL without downloading audio."""
     archive = ensure_archive(archive)
     runner = runner or YtDlpRunner(cookies=cookies, cookies_from_browser=cookies_from_browser)
+    if progress is not None:
+        setattr(runner, "progress", progress)
+    _notify(progress, f"Listing videos at {url}")
     entries = runner.list_entries(url)
+    _notify(progress, f"Read {len(entries)} listing item{'' if len(entries) == 1 else 's'}.")
     videos: list[dict[str, Any]] = []
     seen: set[str] = set()
     for entry in entries:
@@ -193,7 +239,10 @@ def list_available_videos(
         videos.append(item)
     if not videos:
         raise RuntimeError(f"No videos found at {url}")
-    return apply_saved_choices(archive, videos, url=url)
+    _notify(progress, "Applying saved checks and trim times.")
+    listed = apply_saved_choices(archive, videos, url=url)
+    _notify(progress, f"Listed {len(listed)} video{'' if len(listed) == 1 else 's'}.")
+    return listed
 
 
 def selected_ids(selection: dict[str, Any] | None) -> set[str] | None:

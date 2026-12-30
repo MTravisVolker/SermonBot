@@ -39,6 +39,12 @@ def test_video_list_page_has_checkboxes_and_time_fields(archive: Path) -> None:
         assert b"video-start" in script
         assert b"video-end" in script
         assert b"checkbox" in script
+        assert b"page-size" in html
+        assert b"filter-from" in html
+        assert b"filter-title" in html
+        assert b"job-panel" in html
+        assert b"/api/videos/list" in script
+        assert b"persistVisibleEdits" in script
     finally:
         server.shutdown()
         server.server_close()
@@ -101,6 +107,71 @@ def test_video_list_api_does_not_download_and_honors_uncheck(archive: Path) -> N
         assert listed["abcdefghijk"]["selected"] is False
         assert listed["abcdefghijk"]["start"] == "0:05"
         assert listed["dQw4w9WgXcQ"]["already_downloaded"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _wait_for_job(base: str, timeout: float = 20) -> dict:
+    deadline = time.time() + timeout
+    job: dict = {}
+    while time.time() < deadline:
+        _, _, status_body = fetch(f"{base}/api/videos/status")
+        job = json.loads(status_body)
+        if job.get("status") in {"done", "error"}:
+            return job
+        time.sleep(0.05)
+    raise AssertionError(f"job did not finish: {job}")
+
+
+def test_video_list_job_reports_status_without_a_progress_bar(archive: Path) -> None:
+    runner = FakeRunner()
+    server, base = start_server(archive, runner)
+    try:
+        status, _, body = fetch(
+            f"{base}/api/videos/list",
+            data=json.dumps({"url": "https://www.youtube.com/playlist?list=PLtest"}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        job = _wait_for_job(base)
+        assert job["status"] == "done", job
+        assert job["kind"] == "list"
+        assert job["progress"] is None
+        assert job["videos"]
+        assert any("Listing videos" in line for line in job["messages"])
+        assert any("Listed 2 videos" in line for line in job["messages"])
+        assert runner.downloads == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_download_job_reports_selected_video_progress(archive: Path) -> None:
+    runner = FakeRunner()
+    server, base = start_server(archive, runner)
+    try:
+        selection = {
+            "url": "https://www.youtube.com/playlist?list=PLtest",
+            "videos": [
+                {"id": "dQw4w9WgXcQ", "selected": True, "start": "", "end": ""},
+                {"id": "abcdefghijk", "selected": False, "start": "", "end": ""},
+            ],
+        }
+        status, _, body = fetch(
+            f"{base}/api/videos/download",
+            data=json.dumps(selection).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        job = _wait_for_job(base)
+        assert job["status"] == "done", job
+        assert job["kind"] == "download"
+        assert job["progress"] == {"done": 1, "total": 1}
+        assert any("selected video" in line for line in job["messages"])
+        assert runner.downloads == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
     finally:
         server.shutdown()
         server.server_close()

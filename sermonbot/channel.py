@@ -144,6 +144,9 @@ def normalize_video_entry(entry: dict[str, Any], *, source_tab: str | None = Non
         "duration": entry.get("duration"),
         "live_status": live_status,
         "source_tab": source_tab,
+        "upload_date": entry.get("upload_date") or entry.get("release_date"),
+        "timestamp": entry.get("timestamp") or entry.get("release_timestamp"),
+        "view_count": entry.get("view_count"),
     }
 
 
@@ -166,6 +169,9 @@ def parse_channel_listing(payload: Any, *, source_tab: str | None = None) -> lis
     """Flatten a yt-dlp channel, tab, or nested playlist extract into video entries."""
     found: list[dict[str, Any]] = []
     seen: set[str] = set()
+    default_channel = None
+    if isinstance(payload, dict):
+        default_channel = payload.get("channel") or payload.get("uploader") or payload.get("playlist_channel")
 
     def walk(node: Any, tab: str | None) -> None:
         if node is None:
@@ -191,6 +197,8 @@ def parse_channel_listing(payload: Any, *, source_tab: str | None = None) -> lis
             return
         normalized = normalize_video_entry(node, source_tab=next_tab or source_tab)
         if normalized and normalized["id"] not in seen:
+            if default_channel and not normalized.get("channel"):
+                normalized["channel"] = default_channel
             seen.add(normalized["id"])
             found.append(normalized)
             return
