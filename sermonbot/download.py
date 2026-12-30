@@ -31,6 +31,23 @@ class DownloadRunner(Protocol):
         ...
 
 
+def detect_js_runtimes() -> dict[str, dict[str, Any]]:
+    """Enable every supported JS runtime found on PATH.
+
+    yt-dlp only turns on Deno by default. Node 22+ is common on Windows and
+    must be named explicitly or YouTube extraction falls back to clients that
+    return HTTP 403 for the media URL.
+    """
+    runtimes: dict[str, dict[str, Any]] = {}
+    if shutil.which("deno"):
+        runtimes["deno"] = {}
+    if shutil.which("node"):
+        runtimes["node"] = {}
+    if shutil.which("qjs"):
+        runtimes["quickjs"] = {}
+    return runtimes
+
+
 def public_info(info: dict[str, Any]) -> dict[str, Any]:
     video_id = str(info.get("id") or "")
     upload_date = format_upload_date(info.get("upload_date") or info.get("release_date"))
@@ -121,9 +138,16 @@ class YtDlpRunner:
         self.cookies_from_browser = cookies_from_browser
 
     def _base_opts(self) -> dict[str, Any]:
+        js_runtimes = detect_js_runtimes()
+        if not js_runtimes:
+            raise RuntimeError(
+                "YouTube downloads need Deno 2.3+ or Node.js 22+ on PATH. "
+                "Install one of those, then try again."
+            )
         opts: dict[str, Any] = {
             "quiet": True,
-            "no_warnings": True,
+            "no_warnings": False,
+            "js_runtimes": js_runtimes,
         }
         if self.cookies:
             opts["cookiefile"] = self.cookies

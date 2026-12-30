@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sermonbot.download import already_downloaded, download_url
+from sermonbot.download import YtDlpRunner, already_downloaded, detect_js_runtimes, download_url
 from sermonbot.paths import SOURCE_INFO, source_audio_path
 from tests.conftest import add_sermon, write_wav
 
@@ -41,6 +41,21 @@ class FakeRunner:
 class ListingRunner(FakeRunner):
     def list_entries(self, url: str) -> list[dict]:
         raise AssertionError("already-downloaded videos should skip before yt-dlp lists them")
+
+
+def test_detect_js_runtimes_enables_node(monkeypatch) -> None:
+    monkeypatch.setattr("sermonbot.download.shutil.which", lambda name: "C:\\node.exe" if name == "node" else None)
+    assert detect_js_runtimes() == {"node": {}}
+
+
+def test_ytdlp_runner_requires_js_runtime(monkeypatch) -> None:
+    monkeypatch.setattr("sermonbot.download.shutil.which", lambda name: None)
+    try:
+        YtDlpRunner()._base_opts()
+    except RuntimeError as exc:
+        assert "Node.js 22+" in str(exc)
+    else:
+        raise AssertionError("expected a missing JavaScript runtime to fail")
 
 
 def test_skip_already_downloaded_item(archive: Path) -> None:

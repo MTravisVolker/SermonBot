@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,7 +21,45 @@ class TranscribeError(RuntimeError):
     pass
 
 
+def prepare_cuda_runtime() -> list[str]:
+    """Expose pip-installed NVIDIA libraries to CTranslate2.
+
+    The nvidia-cublas-cu12 and nvidia-cudnn-cu12 wheels put libraries in
+    site-packages/nvidia/*/bin on Windows and site-packages/nvidia/*/lib
+    on Linux. Those folders are not on the loader path by default.
+    """
+    added: list[str] = []
+    library_dirs: list[str] = []
+    for entry in sys.path:
+        nvidia_root = Path(entry) / "nvidia"
+        if not nvidia_root.is_dir():
+            continue
+        if sys.platform == "win32":
+            candidates = sorted(nvidia_root.glob("*/bin"))
+        else:
+            candidates = sorted(nvidia_root.glob("*/lib"))
+        for lib_dir in candidates:
+            path = str(lib_dir)
+            if path in added:
+                continue
+            if sys.platform == "win32":
+                try:
+                    os.add_dll_directory(path)
+                except (AttributeError, OSError):
+                    pass
+                os.environ["PATH"] = path + os.pathsep + os.environ.get("PATH", "")
+            else:
+                library_dirs.append(path)
+            added.append(path)
+    if library_dirs:
+        current = os.environ.get("LD_LIBRARY_PATH", "")
+        prefix = os.pathsep.join(library_dirs)
+        os.environ["LD_LIBRARY_PATH"] = prefix if not current else prefix + os.pathsep + current
+    return added
+
+
 def detect_device(requested: str | None = None) -> str:
+    prepare_cuda_runtime()
     if requested and requested != "auto":
         return requested
     try:
@@ -39,6 +79,7 @@ def compute_type_for(device: str, requested: str | None = None) -> str:
 
 
 def load_model(model_name: str, device: str, compute_type: str):
+    prepare_cuda_runtime()
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:

@@ -9,8 +9,12 @@ description = "Download, transcribe, and correct sermons on your own machine."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-  "yt-dlp>=2024.8.6",
+  "yt-dlp[default]>=2024.8.6",
   "faster-whisper>=1.0.3",
+  # faster-whisper 1.2.1 still calls av.open(..., metadata_errors=...), which PyAV 19 removed.
+  "av>=11,<19",
+  "nvidia-cublas-cu12; platform_system == 'Windows' or platform_system == 'Linux'",
+  "nvidia-cudnn-cu12; platform_system == 'Windows' or platform_system == 'Linux'",
 ]
 
 [project.optional-dependencies]

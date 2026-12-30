@@ -8,10 +8,24 @@ YouTube’s Terms of Service restrict downloading except as YouTube itself allow
 
 - Python 3.11 or newer
 - [ffmpeg](https://ffmpeg.org/) and `ffprobe` on your `PATH`
+- [Deno](https://deno.com/) 2.3+ or [Node.js](https://nodejs.org/) 22+ on your `PATH`, so yt-dlp can solve YouTube’s JavaScript challenges
 - For transcription: an NVIDIA GPU is the intended machine. faster-whisper `large-v3` also runs on CPU, more slowly
 - Network access for the first model download and for yt-dlp
 
 ## Install
+
+On Windows, in PowerShell:
+
+```powershell
+cd SermonBot
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+```
+
+Use the Python that is actually installed. `py -3` selects the newest 3.x runtime. After installing ffmpeg or Node.js, open a new terminal so `PATH` updates are visible. If Cursor was already running, restart it or refresh `PATH` in that session.
+
+On macOS or Linux:
 
 ```bash
 cd SermonBot
@@ -20,14 +34,17 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-On Ubuntu or Debian, install ffmpeg with `sudo apt install ffmpeg`. Current faster-whisper builds expect CUDA 12 and cuDNN 9 when you transcribe on an NVIDIA GPU.
+On Ubuntu or Debian, install ffmpeg with `sudo apt install ffmpeg`. Current faster-whisper builds expect CUDA 12 and cuDNN 9 when you transcribe on an NVIDIA GPU. `pip install -e ".[dev]"` also installs the CUDA 12 runtime wheels. On Windows, SermonBot adds those DLL folders to `PATH` before loading the model. The NVIDIA driver still has to be installed separately.
 
 Check the install:
 
 ```bash
 sermonbot --help
+sermonbot doctor
 ffmpeg -version
 ```
+
+`sermonbot doctor` checks Python, ffmpeg, the JavaScript runtime, yt-dlp, PyAV, faster-whisper, and CUDA. Fix any failed line before the first download.
 
 ## First sermon
 
@@ -130,7 +147,7 @@ Keep the source audio and the corrected transcript. The 16 kHz FLAC can be rebui
 pytest
 ```
 
-The tests cover download skipping, ffmpeg prep, catalog search, and editor save behavior. They do not download from YouTube or run `large-v3`.
+The tests cover download skipping, ffmpeg prep, catalog search, editor save behavior, and the doctor checks. They do not download from YouTube or run `large-v3`.
 
 ## Not in this first build
 

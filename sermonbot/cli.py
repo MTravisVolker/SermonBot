@@ -10,6 +10,7 @@ from pathlib import Path
 from sermonbot import __version__
 from sermonbot.audio import FFmpegError, prepare_archive
 from sermonbot.catalog import list_sermons, search_sermons
+from sermonbot.doctor import doctor
 from sermonbot.download import download_url
 from sermonbot.editor_server import serve_editor
 from sermonbot.paths import default_archive, find_sermon_folder
@@ -82,6 +83,8 @@ def build_parser() -> argparse.ArgumentParser:
     export = commands.add_parser("export", help="Regenerate plain text and SRT from the working transcript")
     export.add_argument("sermon_id")
     archive_arg(export)
+
+    commands.add_parser("doctor", help="Check Python, ffmpeg, JavaScript runtime, PyAV, and CUDA")
 
     return parser
 
@@ -182,6 +185,10 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    return doctor()
+
+
 def cmd_export(args: argparse.Namespace) -> int:
     folder = find_sermon_folder(args.archive, args.sermon_id)
     if folder is None:
@@ -211,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         "search": cmd_search,
         "list": cmd_list,
         "export": cmd_export,
+        "doctor": cmd_doctor,
     }
     try:
         return handlers[args.command](args)
