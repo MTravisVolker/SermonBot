@@ -252,3 +252,201 @@ def test_videos_download_refreshes_catalog_status_after_prepare(archive: Path) -
     finally:
         server.shutdown()
         server.server_close()
+
+
+class TwoNewRunner(FakeRunner):
+    def list_entries(self, url: str) -> list[dict]:
+        return [
+            {
+                "id": "dQw4w9WgXcQ",
+                "title": "First sermon",
+                "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "channel": "Example Church",
+                "duration": 120,
+                "upload_date": "20260315",
+            },
+            {
+                "id": "abcdefghijk",
+                "title": "Second sermon",
+                "url": "https://www.youtube.com/watch?v=abcdefghijk",
+                "channel": "Example Church",
+                "duration": 2400,
+                "upload_date": "20260316",
+            },
+        ]
+
+    def download_audio(self, url: str, dest_dir: Path) -> tuple[Path, dict]:
+        audio, info = super().download_audio(url, dest_dir)
+        video_id = str(info.get("id") or "")
+        info["title"] = "First sermon" if video_id == "dQw4w9WgXcQ" else "Second sermon"
+        return audio, info
+
+
+def _two_selected() -> dict:
+    return {
+        "url": "https://www.youtube.com/playlist?list=PLtest",
+        "videos": [
+            {"id": "dQw4w9WgXcQ", "selected": True, "start": "", "end": ""},
+            {"id": "abcdefghijk", "selected": True, "start": "", "end": ""},
+        ],
+    }
+
+
+def _start_download(base: str, selection: dict) -> None:
+    status, _, _ = fetch(
+        f"{base}/api/videos/download",
+        data=json.dumps(selection).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    assert status == 200
+
+
+def test_download_selected_starts_next_download_while_preparing(archive: Path, monkeypatch) -> None:
+    from sermonbot.audio import prepare_folder as real_prepare_folder
+
+    runner = TwoNewRunner()
+    first_prepare_entered = threading.Event()
+    allow_prepare = threading.Event()
+    second_download_started = threading.Event()
+    active_downloads = 0
+    max_active_downloads = 0
+    download_lock = threading.Lock()
+    original_download = runner.download_audio
+
+    def download_audio(url: str, dest_dir: Path):
+        nonlocal active_downloads, max_active_downloads
+        with download_lock:
+            active_downloads += 1
+            max_active_downloads = max(max_active_downloads, active_downloads)
+        try:
+            if url.endswith("abcdefghijk"):
+                second_download_started.set()
+            return original_download(url, dest_dir)
+        finally:
+            with download_lock:
+                active_downloads -= 1
+
+    def slow_prepare(folder: Path, *, force: bool = False):
+        first_prepare_entered.set()
+        assert allow_prepare.wait(10)
+        return real_prepare_folder(folder, force=force)
+
+    runner.download_audio = download_audio  # type: ignore[method-assign]
+    monkeypatch.setattr("sermonbot.editor_server.prepare_folder", slow_prepare)
+
+    server, base = start_server(archive, runner)
+    try:
+        _start_download(base, _two_selected())
+        assert first_prepare_entered.wait(10)
+        assert second_download_started.wait(10)
+        assert max_active_downloads == 1
+        _, _, status_body = fetch(f"{base}/api/videos/status")
+        job = json.loads(status_body)
+        assert job["status"] == "running"
+        allow_prepare.set()
+        job = _wait_for_job(base)
+        assert job["status"] == "done", job
+        assert "Prepared 2 sermon(s)." in job["message"]
+        assert runner.downloads == [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=abcdefghijk",
+        ]
+        for video_id in ("dQw4w9WgXcQ", "abcdefghijk"):
+            folder = find_sermon_folder(archive, video_id)
+            assert folder is not None
+            assert (folder / AUDIO_PLAY).is_file()
+            assert (folder / AUDIO_ASR).is_file()
+    finally:
+        allow_prepare.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_download_selected_prepares_every_queued_sermon_when_prepare_is_slow(
+    archive: Path, monkeypatch
+) -> None:
+    from sermonbot.audio import prepare_folder as real_prepare_folder
+
+    runner = TwoNewRunner()
+    prepared_ids: list[str] = []
+
+    def slow_prepare(folder: Path, *, force: bool = False):
+        time.sleep(0.2)
+        outputs = real_prepare_folder(folder, force=force)
+        prepared_ids.append(folder.name.split("_", 1)[-1])
+        return outputs
+
+    monkeypatch.setattr("sermonbot.editor_server.prepare_folder", slow_prepare)
+    server, base = start_server(archive, runner)
+    try:
+        _start_download(base, _two_selected())
+        job = _wait_for_job(base, timeout=30)
+        assert job["status"] == "done", job
+        assert prepared_ids == ["dQw4w9WgXcQ", "abcdefghijk"]
+        assert "Prepared 2 sermon(s)." in job["message"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_download_selected_prepares_earlier_sermon_if_later_download_fails(
+    archive: Path,
+) -> None:
+    runner = TwoNewRunner()
+    original_download = runner.download_audio
+
+    def download_audio(url: str, dest_dir: Path):
+        if url.endswith("abcdefghijk"):
+            raise RuntimeError("second download failed")
+        return original_download(url, dest_dir)
+
+    runner.download_audio = download_audio  # type: ignore[method-assign]
+    server, base = start_server(archive, runner)
+    try:
+        _start_download(base, _two_selected())
+        job = _wait_for_job(base)
+        assert job["status"] == "error", job
+        assert "second download failed" in job["message"]
+        folder = find_sermon_folder(archive, "dQw4w9WgXcQ")
+        assert folder is not None
+        assert (folder / AUDIO_PLAY).is_file()
+        assert (folder / AUDIO_ASR).is_file()
+        assert find_sermon_folder(archive, "abcdefghijk") is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_download_selected_keeps_preparing_after_one_prepare_fails(
+    archive: Path, monkeypatch
+) -> None:
+    from sermonbot.audio import prepare_folder as real_prepare_folder
+
+    runner = TwoNewRunner()
+
+    def prepare_or_fail(folder: Path, *, force: bool = False):
+        if folder.name.endswith("dQw4w9WgXcQ"):
+            raise RuntimeError("first prepare failed")
+        return real_prepare_folder(folder, force=force)
+
+    monkeypatch.setattr("sermonbot.editor_server.prepare_folder", prepare_or_fail)
+    server, base = start_server(archive, runner)
+    try:
+        _start_download(base, _two_selected())
+        job = _wait_for_job(base)
+        assert job["status"] == "error", job
+        assert "first prepare failed" in job["message"]
+        first = find_sermon_folder(archive, "dQw4w9WgXcQ")
+        second = find_sermon_folder(archive, "abcdefghijk")
+        assert first is not None and second is not None
+        assert not (first / AUDIO_PLAY).is_file()
+        assert (second / AUDIO_PLAY).is_file()
+        assert (second / AUDIO_ASR).is_file()
+        assert runner.downloads == [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=abcdefghijk",
+        ]
+    finally:
+        server.shutdown()
+        server.server_close()
