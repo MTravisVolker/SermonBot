@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from sermonbot.catalog import get_sermon, search_sermons
+from sermonbot.catalog import connect, get_sermon, search_sermons
 from sermonbot.diff import diff_folder
 from sermonbot.editor_server import make_server
 from sermonbot.paths import CORRECTED_TRANSCRIPT, MACHINE_TRANSCRIPT, TRANSCRIPT_SRT, TRANSCRIPT_TXT, find_sermon_folder
@@ -103,6 +103,7 @@ def test_editor_search_and_audio_range(archive: Path) -> None:
         assert status == 200
         assert b"Confidence highlighting" in html
         assert b"View pass differences" in html
+        assert b"<title>Correct transcript</title>" not in html
 
         status, _, diff_html = fetch(f"{base}/sermon/dQw4w9WgXcQ/diff")
         assert status == 200
@@ -122,6 +123,51 @@ def test_editor_search_and_audio_range(archive: Path) -> None:
 
         status, _, _ = fetch(f"{base}/favicon.ico")
         assert status == 204
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_editor_fills_missing_catalog_title_from_source_info(archive: Path) -> None:
+    title = "Sunday Morning: The Lord Is My Shepherd"
+    add_sermon(
+        archive,
+        title=title,
+        channel="Grace Community Church",
+        upload_date="2026-03-15",
+        with_audio=True,
+        with_transcript=True,
+    )
+    with connect(archive) as conn:
+        conn.execute(
+            "UPDATE sermons SET title = NULL, channel = NULL, upload_date = NULL WHERE id = ?",
+            ("dQw4w9WgXcQ",),
+        )
+        conn.commit()
+
+    server, base = start_server(archive)
+    try:
+        status, _, body = fetch(f"{base}/api/sermons")
+        assert status == 200
+        sermons = json.loads(body)["sermons"]
+        assert sermons[0]["title"] == title
+        assert sermons[0]["channel"] == "Grace Community Church"
+        assert sermons[0]["upload_date"] == "2026-03-15"
+
+        status, _, body = fetch(f"{base}/api/sermons?q=Shepherd")
+        assert status == 200
+        assert json.loads(body)["sermons"][0]["title"] == title
+
+        status, _, body = fetch(f"{base}/api/sermons/dQw4w9WgXcQ")
+        assert status == 200
+        payload = json.loads(body)
+        assert payload["title"] == title
+        assert payload["channel"] == "Grace Community Church"
+        assert payload["upload_date"] == "2026-03-15"
+
+        status, _, html = fetch(f"{base}/sermon/dQw4w9WgXcQ")
+        assert status == 200
+        assert b"<title>Sermon</title>" in html
     finally:
         server.shutdown()
         server.server_close()

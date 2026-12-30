@@ -211,7 +211,7 @@ Start the local editor and open the address it prints, usually [http://127.0.0.1
 sermonbot editor
 ```
 
-The editor binds to localhost only. From the archive list, open a sermon.
+The editor binds to localhost only. The archive page lists each downloaded sermon by its YouTube video title, with the channel and date underneath. Type part of that title in the search box to find a sermon, then open it. The player heading and the browser tab use the same title. If the catalog is missing a title, SermonBot fills it from `source.info.json`, and only then falls back to the video id.
 
 - Click a word to play from that time. The word under the playhead highlights as the audio plays.
 - Confidence highlighting shades words the model was less sure about. Low confidence is a hint to listen, not proof the word is wrong. Tune the threshold on a few of your own sermons.
@@ -268,7 +268,7 @@ Keep the source audio and the corrected transcript. The 16 kHz FLAC can be rebui
 pytest
 ```
 
-The tests cover download skipping, channel listing parse from fixtures, listing videos without downloading, skipping unchecked videos, ffmpeg prep, trimming a local audio fixture, catalog search, editor save behavior, the video-list page, the doctor checks, second-pass file layout, transcript diffs, overlapping report chunks, the final whole-sermon report pass with a fake client, quote rejection, and report writing with a fake API response. They do not download from YouTube, run `large-v3`, or call a live analysis API.
+The tests cover download skipping, channel listing parse from fixtures, listing videos without downloading, skipping unchecked videos, ffmpeg prep, trimming a local audio fixture, catalog search, filling a missing catalog title from `source.info.json`, editor save behavior, the video-list page, the doctor checks, second-pass file layout, transcript diffs, overlapping report chunks, the final whole-sermon report pass with a fake client, quote rejection, and report writing with a fake API response. They do not download from YouTube, run `large-v3`, or call a live analysis API.
 
 ## Not in this build
 

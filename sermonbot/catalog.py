@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
 
-from sermonbot.paths import catalog_path, ensure_archive
+from sermonbot.paths import SOURCE_INFO, catalog_path, ensure_archive, find_sermon_folder, format_upload_date
 from sermonbot.transcript import transcript_search_text, utc_now
 
 SCHEMA = """
@@ -47,6 +48,94 @@ def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     return {key: row[key] for key in row.keys()}
+
+
+def _text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def read_source_info(folder: Path | None) -> dict[str, Any]:
+    if folder is None:
+        return {}
+    path = Path(folder) / SOURCE_INFO
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def info_upload_date(info: dict[str, Any]) -> str | None:
+    raw = info.get("upload_date") or info.get("release_date")
+    if not raw:
+        return None
+    formatted = format_upload_date(str(raw))
+    return None if formatted == "unknown-date" else formatted
+
+
+def resolve_sermon_fields(
+    row: dict[str, Any] | None,
+    info: dict[str, Any],
+    sermon_id: str,
+) -> dict[str, str | None]:
+    catalog = row or {}
+    title = _text(catalog.get("title")) or _text(info.get("title")) or sermon_id
+    channel = _text(catalog.get("channel")) or _text(info.get("channel")) or _text(info.get("uploader"))
+    upload_date = _text(catalog.get("upload_date")) or info_upload_date(info)
+    return {"title": title, "channel": channel, "upload_date": upload_date}
+
+
+def _sermon_folder(archive: Path, row: dict[str, Any]) -> Path | None:
+    folder_value = row.get("folder")
+    if folder_value:
+        folder = Path(folder_value)
+        if folder.is_dir():
+            return folder
+    return find_sermon_folder(archive, str(row["id"]))
+
+
+def _get_sermon_row(archive: Path, sermon_id: str) -> dict[str, Any] | None:
+    with connect(archive) as conn:
+        row = conn.execute("SELECT * FROM sermons WHERE id = ?", (sermon_id,)).fetchone()
+    return row_to_dict(row)
+
+
+def hydrate_sermon_row(archive: Path, row: dict[str, Any]) -> dict[str, Any]:
+    """Fill a missing catalog title, channel, or date from source.info.json."""
+    folder = _sermon_folder(archive, row)
+    info = read_source_info(folder)
+    updates: dict[str, Any] = {}
+    if not _text(row.get("title")):
+        title = _text(info.get("title"))
+        if title:
+            updates["title"] = title
+    if not _text(row.get("channel")):
+        channel = _text(info.get("channel")) or _text(info.get("uploader"))
+        if channel:
+            updates["channel"] = channel
+    if not _text(row.get("upload_date")):
+        upload_date = info_upload_date(info)
+        if upload_date:
+            updates["upload_date"] = upload_date
+    hydrated = dict(row)
+    if updates:
+        upsert_sermon(archive, {**row, **updates})
+        stored = _get_sermon_row(archive, str(row["id"]))
+        if stored is not None:
+            hydrated = stored
+    display = resolve_sermon_fields(hydrated, info, str(row["id"]))
+    if not _text(hydrated.get("title")):
+        hydrated["title"] = display["title"]
+    if not _text(hydrated.get("channel")) and display["channel"]:
+        hydrated["channel"] = display["channel"]
+    if not _text(hydrated.get("upload_date")) and display["upload_date"]:
+        hydrated["upload_date"] = display["upload_date"]
+    return hydrated
 
 
 def upsert_sermon(archive: Path, record: dict[str, Any]) -> dict[str, Any]:
@@ -120,9 +209,10 @@ def upsert_sermon(archive: Path, record: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_sermon(archive: Path, sermon_id: str) -> dict[str, Any] | None:
-    with connect(archive) as conn:
-        row = conn.execute("SELECT * FROM sermons WHERE id = ?", (sermon_id,)).fetchone()
-    return row_to_dict(row)
+    row = _get_sermon_row(archive, sermon_id)
+    if row is None:
+        return None
+    return hydrate_sermon_row(archive, row)
 
 
 def list_sermons(archive: Path) -> list[dict[str, Any]]:
@@ -130,13 +220,16 @@ def list_sermons(archive: Path) -> list[dict[str, Any]]:
         rows = conn.execute(
             "SELECT * FROM sermons ORDER BY upload_date DESC, title COLLATE NOCASE"
         ).fetchall()
-    return [item for item in (row_to_dict(row) for row in rows) if item is not None]
+    return [hydrate_sermon_row(archive, item) for item in (row_to_dict(row) for row in rows) if item is not None]
 
 
 def search_sermons(archive: Path, query: str) -> list[dict[str, Any]]:
     needle = (query or "").strip()
     if not needle:
         return list_sermons(archive)
+    # Fill missing titles before the title search so a sermon can be found by
+    # the YouTube title saved in source.info.json.
+    list_sermons(archive)
     like = f"%{needle}%"
     with connect(archive) as conn:
         rows = conn.execute(
@@ -152,7 +245,7 @@ def search_sermons(archive: Path, query: str) -> list[dict[str, Any]]:
             """,
             (like, like, like, like, like, like),
         ).fetchall()
-    return [item for item in (row_to_dict(row) for row in rows) if item is not None]
+    return [hydrate_sermon_row(archive, item) for item in (row_to_dict(row) for row in rows) if item is not None]
 
 
 def refresh_from_folder(archive: Path, sermon_id: str, folder: Path, **fields: Any) -> dict[str, Any]:

@@ -12,10 +12,17 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from sermonbot.audio import prepare_folder
-from sermonbot.catalog import get_sermon, list_sermons, refresh_from_folder, search_sermons
+from sermonbot.catalog import (
+    get_sermon,
+    list_sermons,
+    read_source_info,
+    refresh_from_folder,
+    resolve_sermon_fields,
+    search_sermons,
+)
 from sermonbot.diff import load_diff
 from sermonbot.download import download_url
-from sermonbot.paths import AUDIO_PLAY, REPORT_MD, SOURCE_INFO, find_sermon_folder, is_video_id
+from sermonbot.paths import AUDIO_PLAY, REPORT_MD, find_sermon_folder, is_video_id
 from sermonbot.report import load_report
 from sermonbot.selection import list_available_videos, load_selection, save_selection
 from sermonbot.transcript import (
@@ -40,10 +47,8 @@ def sermon_payload(archive: Path, sermon_id: str) -> dict[str, Any] | None:
     row = get_sermon(archive, sermon_id)
     if folder is None:
         return None
-    info = {}
-    info_path = folder / SOURCE_INFO
-    if info_path.is_file():
-        info = json.loads(info_path.read_text(encoding="utf-8"))
+    info = read_source_info(folder)
+    display = resolve_sermon_fields(row, info, sermon_id)
     machine = load_machine(folder)
     corrected = load_corrected(folder)
     working = corrected or machine
@@ -52,6 +57,9 @@ def sermon_payload(archive: Path, sermon_id: str) -> dict[str, Any] | None:
         "folder": str(folder),
         "catalog": row,
         "info": info,
+        "title": display["title"],
+        "channel": display["channel"],
+        "upload_date": display["upload_date"],
         "has_audio": (folder / AUDIO_PLAY).is_file(),
         "machine": machine,
         "corrected": corrected,
@@ -331,10 +339,7 @@ class EditorHandler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, FileNotFoundError, RuntimeError, ValueError) as exc:
             self._send_json({"error": str(exc)}, 400)
             return
-        info = {}
-        info_path = folder / SOURCE_INFO
-        if info_path.is_file():
-            info = json.loads(info_path.read_text(encoding="utf-8"))
+        info = read_source_info(folder)
         refresh_from_folder(
             self.archive,
             sermon_id,

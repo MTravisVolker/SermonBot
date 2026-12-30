@@ -100,7 +100,7 @@ async function saveNow() {
   if (sermon) {
     sermon.source = "corrected";
   }
-  metaEl.textContent = [sermon?.info?.channel, sermon?.info?.upload_date, "corrected transcript"]
+  metaEl.textContent = [sermon?.channel || sermon?.info?.channel, sermon?.upload_date || sermon?.info?.upload_date, "corrected transcript"]
     .filter(Boolean)
     .join(" · ");
   setSaveStatus(`Saved ${payload.updated_at || ""}`.trim());
@@ -374,6 +374,20 @@ function showMachine() {
   machineText.textContent = lines.join("\n\n");
 }
 
+function sermonTitle(payload) {
+  return payload.title || payload.catalog?.title || payload.info?.title || sermonId;
+}
+
+function sermonMeta(payload, sourceLabel) {
+  return [
+    payload.channel || payload.catalog?.channel || payload.info?.channel,
+    payload.upload_date || payload.catalog?.upload_date || payload.info?.upload_date,
+    sourceLabel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 async function load() {
   const response = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}`);
   const payload = await response.json();
@@ -384,21 +398,23 @@ async function load() {
   sermon = payload;
   machine = payload.machine;
   working = clone(payload.working || payload.machine);
+  const title = sermonTitle(payload);
+  titleEl.textContent = title;
+  document.title = title;
   if (!working) {
-    titleEl.textContent = payload.info?.title || sermonId;
+    metaEl.textContent = sermonMeta(payload, null);
     transcriptEl.textContent = "This sermon does not have a transcript yet.";
     setSaveStatus("No transcript");
     return;
   }
-  titleEl.textContent = payload.info?.title || sermonId;
   diffPage.href = `/sermon/${encodeURIComponent(sermonId)}/diff`;
-  metaEl.textContent = [payload.info?.channel, payload.info?.upload_date, payload.source === "corrected" ? "corrected transcript" : "machine transcript"]
-    .filter(Boolean)
-    .join(" · ");
+  metaEl.textContent = sermonMeta(
+    payload,
+    payload.source === "corrected" ? "corrected transcript" : "machine transcript",
+  );
   if (payload.has_audio) {
     audio.src = `/api/sermons/${encodeURIComponent(sermonId)}/audio`;
   }
-  document.title = titleEl.textContent;
   render();
   setSaveStatus(payload.source === "corrected" ? "Loaded corrected transcript" : "Loaded machine transcript");
 }
