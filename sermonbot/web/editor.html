@@ -43,6 +43,8 @@
       </label>
       <button id="next-flag" type="button">Next flagged word</button>
       <button id="show-machine" type="button">View machine transcript</button>
+      <button id="show-diff" type="button">View pass differences</button>
+      <a id="diff-page" class="button-link" href="#">Difference page</a>
       <button id="save-now" type="button">Save</button>
     </div>
     <p class="hint keys">Space play/pause · Left skip back 3s · Double-click a word to edit · N next flagged word</p>
@@ -67,6 +69,15 @@
     </div>
     <p class="hint">This is what the model first produced. Corrections never overwrite it.</p>
     <div id="machine-text" class="machine-text"></div>
+  </aside>
+
+  <aside id="diff-panel" class="machine-panel hidden">
+    <div class="machine-head">
+      <h2>Pass differences</h2>
+      <button id="close-diff" type="button">Close</button>
+    </div>
+    <p class="hint">Only spans where the first and second machine transcripts disagree. Click a row to play from that time.</p>
+    <ol id="diff-list" class="diff-list"></ol>
   </aside>
 
   <script src="/static/editor.js"></script>

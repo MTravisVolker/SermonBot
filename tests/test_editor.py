@@ -6,10 +6,11 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from sermonbot.catalog import get_sermon, search_sermons
+from sermonbot.diff import diff_folder
 from sermonbot.editor_server import make_server
-from sermonbot.paths import CORRECTED_TRANSCRIPT, MACHINE_TRANSCRIPT, TRANSCRIPT_SRT, TRANSCRIPT_TXT
-from sermonbot.transcript import load_corrected, load_machine
-from tests.conftest import add_sermon
+from sermonbot.paths import CORRECTED_TRANSCRIPT, MACHINE_TRANSCRIPT, TRANSCRIPT_SRT, TRANSCRIPT_TXT, find_sermon_folder
+from sermonbot.transcript import load_corrected, load_machine, save_machine, save_pass2
+from tests.conftest import add_sermon, sample_transcript
 
 
 def start_server(archive: Path):
@@ -78,6 +79,12 @@ def test_editor_save_keeps_machine_transcript_and_writes_exports(archive: Path) 
 def test_editor_search_and_audio_range(archive: Path) -> None:
     add_sermon(archive, title="Morning Psalm", with_audio=True, with_transcript=True)
     server, base = start_server(archive)
+
+    def find_folder():
+        folder = find_sermon_folder(archive, "dQw4w9WgXcQ")
+        assert folder is not None
+        return folder
+
     try:
         status, _, body = fetch(f"{base}/api/sermons?q=Psalm")
         assert status == 200
@@ -95,6 +102,23 @@ def test_editor_search_and_audio_range(archive: Path) -> None:
         status, _, html = fetch(f"{base}/sermon/dQw4w9WgXcQ")
         assert status == 200
         assert b"Confidence highlighting" in html
+        assert b"View pass differences" in html
+
+        status, _, diff_html = fetch(f"{base}/sermon/dQw4w9WgXcQ/diff")
+        assert status == 200
+        assert b"Transcript differences" in diff_html
+
+        folder = find_folder()
+        save_machine(folder, sample_transcript())
+        second = sample_transcript()
+        second["segments"][0]["words"][2]["word"] = "Peace"
+        save_pass2(folder, second)
+        diff_folder(folder)
+        status, _, body = fetch(f"{base}/api/sermons/dQw4w9WgXcQ/diff")
+        assert status == 200
+        payload = json.loads(body)
+        assert payload["difference_count"] >= 1
+        assert payload["differences"][0]["first"] == "peace"
 
         status, _, _ = fetch(f"{base}/favicon.ico")
         assert status == 204

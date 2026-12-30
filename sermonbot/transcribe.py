@@ -11,7 +11,14 @@ from typing import Any, Callable
 from sermonbot.audio import iter_sermon_folders
 from sermonbot.catalog import refresh_from_folder
 from sermonbot.paths import AUDIO_ASR, SOURCE_INFO
-from sermonbot.transcript import build_machine_transcript, load_machine, save_machine
+from sermonbot.transcript import (
+    build_machine_transcript,
+    load_machine,
+    load_pass2,
+    save_machine,
+    save_pass2,
+    transcription_settings,
+)
 
 DEFAULT_MODEL = "large-v3"
 DEFAULT_LANGUAGE = "en"
@@ -115,7 +122,9 @@ def transcribe_file(
     device: str | None = None,
     compute_type: str | None = None,
     vad_filter: bool = True,
+    word_timestamps: bool = True,
     model: Any = None,
+    pass_number: int = 1,
 ) -> dict[str, Any]:
     resolved_device = detect_device(device)
     resolved_compute = compute_type_for(resolved_device, compute_type)
@@ -123,7 +132,7 @@ def transcribe_file(
     segments_iter, info = whisper.transcribe(
         str(audio_path),
         language=language,
-        word_timestamps=True,
+        word_timestamps=word_timestamps,
         vad_filter=vad_filter,
     )
     segments: list[dict[str, Any]] = []
@@ -149,6 +158,15 @@ def transcribe_file(
         language_probability=float(language_probability) if language_probability is not None else None,
         duration=float(duration) if duration is not None else None,
         segments=segments,
+        settings={
+            "model": model_name,
+            "language": language,
+            "device": resolved_device,
+            "compute_type": resolved_compute,
+            "vad_filter": vad_filter,
+            "word_timestamps": word_timestamps,
+        },
+        pass_number=pass_number,
     )
 
 
@@ -162,11 +180,30 @@ def transcribe_folder(
     force: bool = False,
     model: Any = None,
     transcribe_fn: Callable[..., dict[str, Any]] | None = None,
+    pass_number: int = 1,
 ) -> dict[str, Any]:
-    if load_machine(folder) is not None and not force:
-        existing = load_machine(folder)
-        assert existing is not None
-        return existing
+    if pass_number not in {1, 2}:
+        raise TranscribeError("Transcription pass must be 1 or 2.")
+    if pass_number == 1:
+        if load_machine(folder) is not None and not force:
+            existing = load_machine(folder)
+            assert existing is not None
+            return existing
+    else:
+        first = load_machine(folder)
+        if first is None:
+            raise TranscribeError(
+                f"No first machine transcript in {folder}. Run the first transcription before the second pass."
+            )
+        if load_pass2(folder) is not None and not force:
+            existing = load_pass2(folder)
+            assert existing is not None
+            return existing
+        saved = transcription_settings(first)
+        model_name = str(saved.get("model") or first.get("model") or model_name)
+        language = str(saved.get("language") or first.get("language") or language)
+        device = saved.get("device") or device
+        compute_type = saved.get("compute_type") or compute_type
     asr = folder / AUDIO_ASR
     if not asr.is_file():
         raise FileNotFoundError(f"Missing {AUDIO_ASR} in {folder}. Run prepare first.")
@@ -176,6 +213,10 @@ def transcribe_folder(
         info = json.loads(info_path.read_text(encoding="utf-8"))
     sermon_id = str(info.get("id") or folder.name.split("_", 1)[-1])
     worker = transcribe_fn or transcribe_file
+    first = load_machine(folder) if pass_number == 2 else None
+    saved = transcription_settings(first) if first else {}
+    vad_filter = bool(saved.get("vad_filter", True))
+    word_timestamps = bool(saved.get("word_timestamps", True))
     transcript = worker(
         asr,
         sermon_id=sermon_id,
@@ -183,8 +224,13 @@ def transcribe_folder(
         language=language,
         device=device,
         compute_type=compute_type,
+        vad_filter=vad_filter,
+        word_timestamps=word_timestamps,
         model=model,
+        pass_number=pass_number,
     )
+    if pass_number == 2:
+        return save_pass2(folder, transcript)
     return save_machine(folder, transcript)
 
 
@@ -197,23 +243,49 @@ def transcribe_archive(
     device: str | None = None,
     compute_type: str | None = None,
     force: bool = False,
+    pass_number: int = 1,
+    transcribe_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     results = []
     shared_model = None
     resolved_device = detect_device(device)
     resolved_compute = compute_type_for(resolved_device, compute_type)
     for folder in iter_sermon_folders(archive, sermon_id):
-        if load_machine_needed(folder, force):
+        folder_model = model_name
+        folder_language = language
+        folder_device = resolved_device
+        folder_compute = resolved_compute
+        if pass_number == 2:
+            first = load_machine(folder)
+            if first is None:
+                if sermon_id:
+                    raise TranscribeError(
+                        f"No first machine transcript in {folder}. Run the first transcription before the second pass."
+                    )
+                continue
+            saved = transcription_settings(first)
+            folder_model = str(saved.get("model") or first.get("model") or model_name)
+            folder_language = str(saved.get("language") or first.get("language") or language)
+            folder_device = detect_device(saved.get("device") or device)
+            folder_compute = compute_type_for(folder_device, saved.get("compute_type") or compute_type)
+        needed = (
+            load_pass2_needed(folder, force)
+            if pass_number == 2
+            else load_machine_needed(folder, force)
+        )
+        if needed and transcribe_fn is None:
             if shared_model is None:
-                shared_model = load_model(model_name, resolved_device, resolved_compute)
+                shared_model = load_model(folder_model, folder_device, folder_compute)
         transcript = transcribe_folder(
             folder,
-            model_name=model_name,
-            language=language,
-            device=resolved_device,
-            compute_type=resolved_compute,
+            model_name=folder_model,
+            language=folder_language,
+            device=folder_device,
+            compute_type=folder_compute,
             force=force,
             model=shared_model,
+            transcribe_fn=transcribe_fn,
+            pass_number=pass_number,
         )
         info = {}
         info_path = folder / SOURCE_INFO
@@ -246,3 +318,7 @@ def transcribe_archive(
 
 def load_machine_needed(folder: Path, force: bool) -> bool:
     return force or load_machine(folder) is None
+
+
+def load_pass2_needed(folder: Path, force: bool) -> bool:
+    return force or load_pass2(folder) is None

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transcript differences</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="diff-page">
+  <header class="topbar">
+    <div>
+      <p class="eyebrow"><a id="editor-link" href="/">Editor</a></p>
+      <h1 id="title">Transcript differences</h1>
+      <p id="meta" class="hint"></p>
+    </div>
+  </header>
+
+  <section class="player-panel">
+    <audio id="audio" controls preload="auto"></audio>
+    <p class="hint">These are model-pass disagreements, not settled corrections. Click a span to play from its timestamp.</p>
+  </section>
+
+  <main class="diff-main">
+    <p id="status" class="status">Loading differences…</p>
+    <ol id="diff-list" class="diff-list"></ol>
+  </main>
+
+  <script src="/static/diff.js"></script>
+</body>
+</html>

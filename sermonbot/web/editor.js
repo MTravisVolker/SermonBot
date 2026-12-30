@@ -14,6 +14,9 @@ const matchCaseEl = document.getElementById("match-case");
 const findStatus = document.getElementById("find-status");
 const machinePanel = document.getElementById("machine-panel");
 const machineText = document.getElementById("machine-text");
+const diffPanel = document.getElementById("diff-panel");
+const diffList = document.getElementById("diff-list");
+const diffPage = document.getElementById("diff-page");
 
 let sermon = null;
 let working = null;
@@ -309,6 +312,54 @@ function replaceAll() {
   findStatus.textContent = count ? `Replaced ${count}` : "No matches";
 }
 
+function renderDiff(payload) {
+  diffList.replaceChildren();
+  const differences = payload.differences || [];
+  if (!differences.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "The two transcripts match.";
+    diffList.append(empty);
+    return;
+  }
+  differences.forEach((item, index) => {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "diff-item";
+    button.textContent = `${index + 1}. ${item.timestamp || "no timestamp"} · ${item.op}: ${item.first || "—"} → ${item.second || "—"}`;
+    button.addEventListener("click", () => {
+      if (item.start == null) {
+        return;
+      }
+      audio.currentTime = Number(item.start) || 0;
+      audio.play().catch(() => {});
+    });
+    li.append(button);
+    diffList.append(li);
+  });
+}
+
+async function showDiff() {
+  diffPanel.classList.remove("hidden");
+  if (sermon?.diff) {
+    renderDiff(sermon.diff);
+    return;
+  }
+  const response = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}/diff`);
+  const payload = await response.json();
+  if (!response.ok) {
+    diffList.replaceChildren();
+    const empty = document.createElement("li");
+    empty.textContent = payload.error || "No difference list yet. Run sermonbot transcribe --second-pass.";
+    diffList.append(empty);
+    return;
+  }
+  if (sermon) {
+    sermon.diff = payload;
+  }
+  renderDiff(payload);
+}
+
 function showMachine() {
   machinePanel.classList.remove("hidden");
   const lines = (machine.segments || []).map((segment) => {
@@ -340,6 +391,7 @@ async function load() {
     return;
   }
   titleEl.textContent = payload.info?.title || sermonId;
+  diffPage.href = `/sermon/${encodeURIComponent(sermonId)}/diff`;
   metaEl.textContent = [payload.info?.channel, payload.info?.upload_date, payload.source === "corrected" ? "corrected transcript" : "machine transcript"]
     .filter(Boolean)
     .join(" · ");
@@ -365,6 +417,10 @@ document.getElementById("save-now").addEventListener("click", () => {
 });
 document.getElementById("show-machine").addEventListener("click", showMachine);
 document.getElementById("close-machine").addEventListener("click", () => machinePanel.classList.add("hidden"));
+document.getElementById("show-diff").addEventListener("click", () => {
+  showDiff().catch((error) => setSaveStatus(`Could not load differences: ${error.message}`));
+});
+document.getElementById("close-diff").addEventListener("click", () => diffPanel.classList.add("hidden"));
 document.getElementById("find-next").addEventListener("click", findNext);
 document.getElementById("replace-one").addEventListener("click", replaceCurrent);
 document.getElementById("replace-all").addEventListener("click", replaceAll);

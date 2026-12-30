@@ -1,0 +1,38 @@
+{
+  "_type": "playlist",
+  "id": "UUExampleChurchLive",
+  "title": "Live from Example Church",
+  "channel": "Example Church",
+  "webpage_url": "https://www.youtube.com/@ExampleChurch/streams",
+  "entries": [
+    {
+      "_type": "url",
+      "ie_key": "Youtube",
+      "id": "livePAST001",
+      "title": "Sunday live service",
+      "url": "https://www.youtube.com/watch?v=livePAST001",
+      "channel": "Example Church",
+      "duration": 3600,
+      "live_status": "was_live"
+    },
+    {
+      "_type": "url",
+      "ie_key": "Youtube",
+      "id": "vidVIDEO001",
+      "title": "Sunday sermon: The Good Shepherd",
+      "url": "https://www.youtube.com/watch?v=vidVIDEO001",
+      "channel": "Example Church",
+      "live_status": "was_live"
+    },
+    null,
+    {
+      "_type": "url",
+      "ie_key": "Youtube",
+      "id": "liveNOW0002",
+      "title": "Midweek Bible study live",
+      "url": "https://www.youtube.com/watch?v=liveNOW0002",
+      "channel": "Example Church",
+      "live_status": "is_live"
+    }
+  ]
+}

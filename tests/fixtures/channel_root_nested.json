@@ -1,0 +1,45 @@
+{
+  "_type": "playlist",
+  "id": "UCExampleChurch",
+  "title": "Example Church",
+  "webpage_url": "https://www.youtube.com/@ExampleChurch",
+  "entries": [
+    {
+      "_type": "playlist",
+      "title": "Videos",
+      "url": "https://www.youtube.com/@ExampleChurch/videos",
+      "entries": [
+        {
+          "id": "vidVIDEO001",
+          "title": "Sunday sermon: The Good Shepherd",
+          "url": "https://www.youtube.com/watch?v=vidVIDEO001"
+        }
+      ]
+    },
+    {
+      "_type": "playlist",
+      "title": "Shorts",
+      "url": "https://www.youtube.com/@ExampleChurch/shorts",
+      "entries": [
+        {
+          "id": "shortSKIP01",
+          "title": "Clip",
+          "url": "https://www.youtube.com/shorts/shortSKIP01"
+        }
+      ]
+    },
+    {
+      "_type": "playlist",
+      "title": "Live",
+      "url": "https://www.youtube.com/@ExampleChurch/streams",
+      "entries": [
+        {
+          "id": "livePAST001",
+          "title": "Sunday live service",
+          "url": "https://www.youtube.com/watch?v=livePAST001",
+          "live_status": "was_live"
+        }
+      ]
+    }
+  ]
+}
