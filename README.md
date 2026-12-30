@@ -111,17 +111,29 @@ Open the sermon in the editor and choose **View pass differences**, or open the 
 
 ## Analysis reports
 
-Reports call an OpenAI-compatible chat API with a key you already have. Set the key in the environment. The base URL and model name have defaults; the key does not:
+Reports call the Grok API with a key you already have. The default base URL is `https://api.grok.com/v1`, the request uses `Authorization: Bearer`, and the default model is `grok-4.7`. Set the key in the environment. Prefer `XAI_API_KEY`. `SERMONBOT_LLM_API_KEY` is also accepted if it is already set. The base URL and model name have defaults; the key does not.
 
-```bash
-export SERMONBOT_LLM_API_KEY="your-key"
-export SERMONBOT_LLM_BASE_URL="https://api.openai.com/v1"   # optional
-export SERMONBOT_LLM_MODEL="gpt-4o-mini"                   # optional
+On Windows, in PowerShell:
+
+```powershell
+$env:XAI_API_KEY = "your-key"
+$env:SERMONBOT_LLM_BASE_URL = "https://api.grok.com/v1"   # optional
+$env:SERMONBOT_LLM_MODEL = "grok-4.7"                     # optional
 sermonbot report VIDEO_ID
 sermonbot report VIDEO_ID --show
 ```
 
-If `SERMONBOT_LLM_API_KEY` is not set, the report command stops with a clear error. The report covers:
+On macOS or Linux:
+
+```bash
+export XAI_API_KEY="your-key"
+export SERMONBOT_LLM_BASE_URL="https://api.grok.com/v1"   # optional
+export SERMONBOT_LLM_MODEL="grok-4.7"                     # optional
+sermonbot report VIDEO_ID
+sermonbot report VIDEO_ID --show
+```
+
+If neither `XAI_API_KEY` nor `SERMONBOT_LLM_API_KEY` is set, the report command stops and names `XAI_API_KEY`. The report covers:
 
 - how the teaching speaks about men, including language the model judges hostile or belittling toward men, with quotes
 - claims the model thinks do not align with the Bible, each with the Bible passage the model cites

@@ -1,4 +1,4 @@
-"""Sermon analysis reports from an OpenAI-compatible chat API."""
+"""Sermon analysis reports from the Grok API."""
 
 from __future__ import annotations
 
@@ -23,8 +23,11 @@ from sermonbot.transcript import (
     working_transcript,
 )
 
-DEFAULT_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_MODEL = "gpt-4o-mini"
+# Current Grok inference docs: https://api.grok.com/v1, Bearer auth, grok-4.7.
+DEFAULT_BASE_URL = "https://api.grok.com/v1"
+DEFAULT_MODEL = "grok-4.7"
+PRIMARY_API_KEY_ENV = "XAI_API_KEY"
+FALLBACK_API_KEY_ENV = "SERMONBOT_LLM_API_KEY"
 ADDRESSEE_GROUPS = {"men", "women", "both", "unspecified"}
 CHUNK_CHARS = 12000
 DISCLAIMER = (
@@ -66,12 +69,19 @@ class ChatClient(Protocol):
         ...
 
 
+def read_api_key() -> str:
+    primary = (os.environ.get(PRIMARY_API_KEY_ENV) or "").strip()
+    if primary:
+        return primary
+    return (os.environ.get(FALLBACK_API_KEY_ENV) or "").strip()
+
+
 def llm_settings() -> dict[str, str]:
-    key = (os.environ.get("SERMONBOT_LLM_API_KEY") or "").strip()
+    key = read_api_key()
     if not key:
         raise ReportError(
-            "SERMONBOT_LLM_API_KEY is not set. Set that environment variable to an "
-            "API key you already have. SermonBot does not include a paid key."
+            "XAI_API_KEY is not set. Set XAI_API_KEY to your Grok API key. "
+            "SERMONBOT_LLM_API_KEY is also accepted if it is already set."
         )
     base = (os.environ.get("SERMONBOT_LLM_BASE_URL") or DEFAULT_BASE_URL).strip() or DEFAULT_BASE_URL
     model = (os.environ.get("SERMONBOT_LLM_MODEL") or DEFAULT_MODEL).strip() or DEFAULT_MODEL
