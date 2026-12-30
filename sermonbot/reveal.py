@@ -27,11 +27,20 @@ def folder_is_inside_archive(archive: Path, folder: Path) -> bool:
     return resolved != root and resolved.is_dir()
 
 
+def windows_select_command_line(folder: Path) -> str:
+    target = str(folder)
+    if '"' in target:
+        raise RevealError("sermon folder path is invalid")
+    return f'explorer /select,"{target}"'
+
+
 def reveal_command(folder: Path, *, platform: str | None = None) -> list[str]:
     system = platform or sys.platform
     target = str(folder)
     if system == "win32":
-        return ["explorer", f'/select,"{target}"']
+        if '"' in target:
+            raise RevealError("sermon folder path is invalid")
+        return ["explorer", "/select", target]
     if system == "darwin":
         return ["open", "-R", target]
     opener = shutil.which("xdg-open")
@@ -44,8 +53,16 @@ def reveal_command(folder: Path, *, platform: str | None = None) -> list[str]:
 
 
 def launch_reveal(command: list[str]) -> None:
+    popen_arg: list[str] | str = command
+    if (
+        sys.platform == "win32"
+        and len(command) == 3
+        and command[0] == "explorer"
+        and command[1] == "/select"
+    ):
+        popen_arg = windows_select_command_line(Path(command[2]))
     subprocess.Popen(
-        command,
+        popen_arg,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
