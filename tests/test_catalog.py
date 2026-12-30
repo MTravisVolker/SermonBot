@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 from sermonbot.audio import prepare_archive
-from sermonbot.catalog import connect, get_sermon, list_sermons, search_sermons
+from sermonbot.catalog import connect, get_sermon, list_sermons, refresh_from_folder, search_sermons
 from sermonbot.paths import SOURCE_INFO
 from tests.conftest import add_sermon
 
@@ -105,3 +106,47 @@ def test_prepare_does_not_downgrade_transcribed_status(archive: Path) -> None:
     assert get_sermon(archive, "dQw4w9WgXcQ")["status"] == "transcribed"
     prepare_archive(archive, "dQw4w9WgXcQ")
     assert get_sermon(archive, "dQw4w9WgXcQ")["status"] == "transcribed"
+
+
+def test_concurrent_refresh_from_folder_keeps_every_row(archive: Path) -> None:
+    folders = []
+    ids = [f"{index:011d}" for index in range(12)]
+    for index, video_id in enumerate(ids):
+        folders.append(
+            (
+                video_id,
+                add_sermon(
+                    archive,
+                    video_id=video_id,
+                    title=f"Concurrent {index}",
+                    upload_date=f"2026-05-{10 + index:02d}",
+                ),
+            )
+        )
+
+    errors: list[BaseException] = []
+
+    def refresh(video_id: str, folder: Path) -> None:
+        try:
+            refresh_from_folder(
+                archive,
+                video_id,
+                folder,
+                title=f"Updated {video_id}",
+                status="prepared",
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=refresh, args=item) for item in folders]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    rows = {row["id"]: row for row in list_sermons(archive)}
+    assert set(rows) == set(ids)
+    for video_id in ids:
+        assert rows[video_id]["title"] == f"Updated {video_id}"
+        assert rows[video_id]["status"] == "prepared"
