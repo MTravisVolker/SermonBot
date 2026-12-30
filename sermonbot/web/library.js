@@ -8,12 +8,13 @@ function sermonItem(sermon) {
   const link = document.createElement("a");
   link.href = `/sermon/${encodeURIComponent(sermon.id)}`;
   const title = document.createElement("strong");
+  title.className = "sermon-title";
   title.textContent = sermon.title || sermon.id;
   const meta = document.createElement("div");
   meta.className = "meta";
   const bits = [
-    sermon.upload_date || "unknown date",
     sermon.channel || "unknown channel",
+    sermon.upload_date || "unknown date",
     sermon.status,
     sermon.has_corrected && sermon.status !== "corrected" ? "corrected" : null,
   ].filter(Boolean);

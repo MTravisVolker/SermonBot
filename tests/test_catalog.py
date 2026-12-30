@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from sermonbot.audio import prepare_archive
-from sermonbot.catalog import get_sermon, list_sermons, search_sermons
+from sermonbot.catalog import connect, get_sermon, list_sermons, search_sermons
+from sermonbot.paths import SOURCE_INFO
 from tests.conftest import add_sermon
 
 
@@ -43,6 +45,59 @@ def test_catalog_search_by_title_channel_date_and_transcript(archive: Path) -> N
 
     none = search_sermons(archive, "no-such-phrase")
     assert none == []
+
+
+def _clear_catalog_fields(archive: Path, sermon_id: str, *fields: str) -> None:
+    assignments = ", ".join(f"{field} = NULL" for field in fields)
+    with connect(archive) as conn:
+        conn.execute(f"UPDATE sermons SET {assignments} WHERE id = ?", (sermon_id,))
+        conn.commit()
+
+
+def test_missing_catalog_title_is_filled_from_source_info(archive: Path) -> None:
+    title = "Sunday Morning: The Lord Is My Shepherd"
+    folder = add_sermon(
+        archive,
+        video_id="dQw4w9WgXcQ",
+        title=title,
+        channel="Grace Community Church",
+        upload_date="2026-03-15",
+    )
+    _clear_catalog_fields(archive, "dQw4w9WgXcQ", "title", "channel", "upload_date")
+
+    row = get_sermon(archive, "dQw4w9WgXcQ")
+    assert row is not None
+    assert row["title"] == title
+    assert row["channel"] == "Grace Community Church"
+    assert row["upload_date"] == "2026-03-15"
+
+    with connect(archive) as conn:
+        stored = conn.execute("SELECT title, channel, upload_date FROM sermons WHERE id = ?", ("dQw4w9WgXcQ",)).fetchone()
+    assert stored["title"] == title
+    assert stored["channel"] == "Grace Community Church"
+    assert stored["upload_date"] == "2026-03-15"
+    assert json.loads((folder / SOURCE_INFO).read_text(encoding="utf-8"))["title"] == title
+
+    listed = list_sermons(archive)
+    assert listed[0]["title"] == title
+    found = search_sermons(archive, "Shepherd")
+    assert [item["id"] for item in found] == ["dQw4w9WgXcQ"]
+
+
+def test_missing_title_falls_back_to_video_id(archive: Path) -> None:
+    folder = add_sermon(archive, video_id="dQw4w9WgXcQ", title="Temporary title")
+    info_path = folder / SOURCE_INFO
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    info["title"] = ""
+    info_path.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    _clear_catalog_fields(archive, "dQw4w9WgXcQ", "title")
+
+    row = get_sermon(archive, "dQw4w9WgXcQ")
+    assert row is not None
+    assert row["title"] == "dQw4w9WgXcQ"
+    with connect(archive) as conn:
+        stored = conn.execute("SELECT title FROM sermons WHERE id = ?", ("dQw4w9WgXcQ",)).fetchone()
+    assert stored["title"] is None
 
 
 def test_prepare_does_not_downgrade_transcribed_status(archive: Path) -> None:

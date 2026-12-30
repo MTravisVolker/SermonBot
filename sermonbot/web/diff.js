@@ -51,8 +51,8 @@ async function load() {
     titleEl.textContent = sermon.error || "Could not load sermon";
     return;
   }
-  titleEl.textContent = sermon.info?.title || sermonId;
-  metaEl.textContent = [sermon.info?.channel, sermon.info?.upload_date, "first pass vs second pass"]
+  titleEl.textContent = sermon.title || sermon.info?.title || sermonId;
+  metaEl.textContent = [sermon.channel || sermon.info?.channel, sermon.upload_date || sermon.info?.upload_date, "first pass vs second pass"]
     .filter(Boolean)
     .join(" · ");
   document.title = `Differences · ${titleEl.textContent}`;
