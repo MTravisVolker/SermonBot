@@ -148,7 +148,7 @@ sermonbot diff VIDEO_ID
 sermonbot editor
 ```
 
-Open the sermon in the editor and choose **View pass differences**, or open the difference page at `/sermon/VIDEO_ID/diff`. Timestamps appear when the word timings allow it.
+Open the sermon in the editor and choose **View pass differences**, or open the difference page at `/sermon/VIDEO_ID/diff`. The compare page shows both machine transcripts side by side. Click a word to hear it. Click a highlighted disagreement, then choose **Use first**, **Use second**, or **Type correction**. The chosen wording is saved in `transcript.corrected.json`. The two machine transcripts stay unchanged. Settled choices are recorded in `transcript.resolutions.json`. Timestamps appear when the word timings allow it.
 
 ## Analysis reports
 
@@ -245,6 +245,7 @@ archive/
       transcript.diff.json
       transcript.diff.txt
       transcript.corrected.json
+      transcript.resolutions.json
       transcript.txt
       transcript.srt
       report.analysis.json
@@ -261,7 +262,8 @@ archive/
 - `transcript.machine.json` is what the model heard on the first pass, including each word’s start, end, and probability.
 - `transcript.machine.pass2.json` is the second transcription of the same audio with the same model and settings.
 - `transcript.diff.json` and `transcript.diff.txt` list only the spans where those two passes disagree.
-- `transcript.corrected.json` appears after you save in the editor. Plain text and SRT are regenerated from this file when it exists.
+- `transcript.corrected.json` appears after you save in the editor or settle a compare-page disagreement. Plain text and SRT are regenerated from this file when it exists.
+- `transcript.resolutions.json` records each settled compare-page span: the operation, word indexes, chosen text, and whether the wording came from the first pass, the second pass, or a typed correction.
 - `report.analysis.json` and `report.analysis.md` hold the model-suggested analysis notes.
 
 Keep the source audio and the corrected transcript. The 16 kHz FLAC can be rebuilt with `sermonbot prepare --force`. After you change trim times, run `sermonbot prepare --force` and then transcribe again if a transcript already exists.

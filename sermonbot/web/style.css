@@ -241,6 +241,40 @@ audio { width: 100%; }
   border: 1px dashed #d9cbb5;
   min-height: 1.75rem;
 }
+.diff-block { display: flex; flex-direction: column; gap: 0.35rem; }
+.diff-word {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 0 0.12rem;
+}
+.diff-word:hover { background: #efe4d2; }
+.diff-word:focus {
+  outline: 2px solid var(--play);
+  outline-offset: 1px;
+}
+.diff-row-selected .diff-cell {
+  box-shadow: inset 0 0 0 2px var(--play);
+}
+.diff-cell-resolved {
+  background: var(--edited);
+}
+.diff-row-resolved .diff-cell-gap { display: none; }
+.diff-empty-choice { color: var(--muted); }
+.diff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+  padding: 0.15rem 0 0.35rem;
+}
+.diff-correction-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  flex: 1;
+}
+.diff-correction-input { min-width: 12rem; flex: 1; }
 .job-panel, .filter-panel, .pager {
   width: min(980px, calc(100% - 2rem));
   margin-left: auto;

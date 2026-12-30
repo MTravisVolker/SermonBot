@@ -8,7 +8,14 @@ from urllib.request import Request, urlopen
 from sermonbot.catalog import connect, get_sermon, search_sermons
 from sermonbot.diff import diff_folder
 from sermonbot.editor_server import make_server
-from sermonbot.paths import CORRECTED_TRANSCRIPT, MACHINE_TRANSCRIPT, TRANSCRIPT_SRT, TRANSCRIPT_TXT, find_sermon_folder
+from sermonbot.paths import (
+    CORRECTED_TRANSCRIPT,
+    MACHINE_PASS2_TRANSCRIPT,
+    MACHINE_TRANSCRIPT,
+    TRANSCRIPT_SRT,
+    TRANSCRIPT_TXT,
+    find_sermon_folder,
+)
 from sermonbot.transcript import load_corrected, load_machine, save_machine, save_pass2
 from tests.conftest import add_sermon, sample_transcript
 
@@ -130,6 +137,11 @@ def test_editor_search_and_audio_range(archive: Path) -> None:
         assert align["kind"] == "transcript-align"
         assert align["difference_count"] >= 1
         assert any(block["op"] == "equal" for block in align["blocks"])
+        changed = next(block for block in align["blocks"] if block["op"] != "equal")
+        assert changed["first_words"]
+        assert changed["second_words"]
+        assert "start" in changed["first_words"][0]
+        assert "start" in changed["second_words"][0]
 
         status, _, _ = fetch(f"{base}/favicon.ico")
         assert status == 204
@@ -183,6 +195,83 @@ def test_editor_fills_missing_catalog_title_from_source_info(archive: Path) -> N
         assert status == 200
         load_fn = script.decode("utf-8").split("async function load()", 1)[1]
         assert load_fn.index("if (payload.has_audio)") < load_fn.index("This sermon does not have a transcript yet.")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _second_pass_peace() -> dict:
+    payload = sample_transcript()
+    payload["kind"] = "machine-pass2"
+    payload["segments"][0]["words"][2]["word"] = "Peace"
+    payload["segments"][1]["words"][1]["word"] = "Pauline"
+    return payload
+
+
+def test_resolve_choice_updates_corrected_transcript_and_align_counts(archive: Path) -> None:
+    folder = add_sermon(archive, with_audio=True, with_transcript=True)
+    save_pass2(folder, _second_pass_peace())
+    machine_before = (folder / MACHINE_TRANSCRIPT).read_bytes()
+    pass2_before = (folder / MACHINE_PASS2_TRANSCRIPT).read_bytes()
+    server, base = start_server(archive)
+    try:
+        status, _, body = fetch(f"{base}/api/sermons/dQw4w9WgXcQ/align")
+        assert status == 200
+        align = json.loads(body)
+        assert align["remaining_count"] == 2
+        peace = next(block for block in align["blocks"] if block["first"] == "peace")
+
+        status, _, body = fetch(
+            f"{base}/api/sermons/dQw4w9WgXcQ/resolve",
+            data=json.dumps(
+                {
+                    "op": peace["op"],
+                    "first_index": peace["first_index"],
+                    "second_index": peace["second_index"],
+                    "source": "second",
+                }
+            ).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        saved = json.loads(body)
+        assert saved["ok"] is True
+        assert saved["remaining_count"] == 1
+        assert saved["resolved_count"] == 1
+        assert (folder / MACHINE_TRANSCRIPT).read_bytes() == machine_before
+        assert (folder / MACHINE_PASS2_TRANSCRIPT).read_bytes() == pass2_before
+        corrected = load_corrected(folder)
+        assert corrected["segments"][0]["words"][2]["word"] == "Peace"
+
+        status, _, body = fetch(f"{base}/api/sermons/dQw4w9WgXcQ")
+        working = json.loads(body)["working"]
+        assert working["segments"][0]["words"][2]["word"] == "Peace"
+
+        paul = next(block for block in saved["blocks"] if block["first"] == "Paul")
+        status, _, body = fetch(
+            f"{base}/api/sermons/dQw4w9WgXcQ/resolve",
+            data=json.dumps(
+                {
+                    "op": paul["op"],
+                    "first_index": paul["first_index"],
+                    "second_index": paul["second_index"],
+                    "source": "first",
+                }
+            ).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        kept = json.loads(body)
+        assert kept["remaining_count"] == 0
+        settled = next(block for block in kept["blocks"] if block["first"] == "Paul")
+        assert settled["resolved"] is True
+        assert settled["chosen"] == "Paul"
+        assert load_corrected(folder)["segments"][1]["words"][1]["word"] == "Paul"
+        row = get_sermon(archive, "dQw4w9WgXcQ")
+        assert row["status"] == "corrected"
+        assert row["has_corrected"] == 1
     finally:
         server.shutdown()
         server.server_close()
