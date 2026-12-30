@@ -61,6 +61,11 @@ button {
   cursor: pointer;
 }
 button:hover { border-color: var(--accent); }
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+button:disabled:hover { border-color: var(--line); }
 .sermon-list { list-style: none; padding: 0 0 2rem; }
 .sermon-list li {
   background: var(--card);
@@ -225,6 +230,39 @@ audio { width: 100%; }
 .filter-panel input, .filter-panel select { min-width: 8rem; }
 .pager { margin-top: 0.8rem; }
 .page-label { margin: 0; }
+.bulk-bar {
+  width: min(980px, calc(100% - 2rem));
+  margin: 0.8rem auto 0;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.75rem 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.9rem;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+.bulk-master { margin: 0; }
+.bulk-selected {
+  margin: 0;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-weight: 700;
+}
+.bulk-shown {
+  margin: 0;
+  color: var(--muted);
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.92rem;
+}
+.bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  width: 100%;
+}
 .video-row {
   display: grid;
   grid-template-columns: auto 1fr auto;

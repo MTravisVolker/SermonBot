@@ -53,6 +53,22 @@ def test_video_list_page_has_checkboxes_and_time_fields(archive: Path) -> None:
         assert b"YouTube" in helper
         assert b"Find in Folder" in helper
         assert b"already_downloaded" in script
+        assert b"Check all shown" not in html
+        assert b"Uncheck all shown" not in html
+        assert b"Select matching videos" in html
+        assert b"select-matching" in html
+        assert b"selected-count" in html
+        assert b"Check this page" in html
+        assert b"Uncheck this page" in html
+        assert b"Check all matching" in html
+        assert b"Uncheck all matching" in html
+        assert b"Uncheck all videos" in html
+        assert b"Uncheck already in archive" in html
+        assert b"Save selection" in html
+        assert b"Download selected" in html
+        assert b"indeterminate" in script
+        assert b" selected" in script
+        assert b"shown of" in script
     finally:
         server.shutdown()
         server.server_close()
