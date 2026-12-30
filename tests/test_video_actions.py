@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 
 from sermonbot.editor_server import make_server
 from sermonbot.paths import find_sermon_folder
-from sermonbot.reveal import reveal_command, reveal_sermon_folder
+from sermonbot.reveal import reveal_command, reveal_sermon_folder, windows_select_command_line
 from tests.conftest import add_sermon
 from tests.test_download import FakeRunner
 
@@ -34,8 +34,19 @@ def test_reveal_command_uses_windows_explorer_select() -> None:
     folder = Path(r"C:\archive\sermons\2022-01-02_B2nURfAzG0Q")
     assert reveal_command(folder, platform="win32") == [
         "explorer",
-        r'/select,"C:\archive\sermons\2022-01-02_B2nURfAzG0Q"',
+        "/select",
+        r"C:\archive\sermons\2022-01-02_B2nURfAzG0Q",
     ]
+    assert windows_select_command_line(folder) == (
+        r'explorer /select,"C:\archive\sermons\2022-01-02_B2nURfAzG0Q"'
+    )
+
+
+def test_windows_explorer_command_line_quotes_paths_with_spaces() -> None:
+    folder = Path(r"C:\My Archive\sermons\2022-01-02_B2nURfAzG0Q")
+    assert windows_select_command_line(folder) == (
+        r'explorer /select,"C:\My Archive\sermons\2022-01-02_B2nURfAzG0Q"'
+    )
 
 
 def test_reveal_endpoint_selects_existing_folder(archive: Path, monkeypatch) -> None:
