@@ -31,7 +31,7 @@
 
   <section class="player-panel">
     <audio id="audio" controls preload="auto"></audio>
-    <p class="hint">Click a word to hear it. Highlighted spans are pass disagreements. Choose the accurate wording to write it into the corrected transcript. Keys: 1 first pass, 2 second pass, E type correction, N / P next or previous, Space play the selected span.</p>
+    <p class="hint">Click a word to hear it. Highlighted spans are pass disagreements. Choose the accurate wording to write it into the corrected transcript. Keys: 1 first pass, 2 second pass, E type correction, N / P next or previous, Space play the selected span. On the corrected transcript: Shift-click or drag to select words, Delete or Backspace to remove them, Ctrl+Z undo deletion, Escape clears the selection.</p>
   </section>
 
   <main class="diff-main">
@@ -43,6 +43,15 @@
       </div>
       <div id="diff-rows" class="diff-rows"></div>
     </div>
+    <section id="corrected-panel" class="corrected-panel hidden" aria-label="Corrected transcript">
+      <div class="corrected-head">
+        <h2>Corrected transcript</h2>
+        <button id="delete-selected" type="button" class="hidden">Delete selected words</button>
+        <span id="corrected-save-status" class="hint"></span>
+      </div>
+      <p class="hint">Deletions edit this corrected transcript. The first-pass and second-pass columns stay a comparison. If no corrected file exists yet, this is the working transcript that deletions will save.</p>
+      <div id="corrected-transcript" class="transcript corrected-transcript" tabindex="0"></div>
+    </section>
   </main>
 
   <script src="/static/video-actions.js"></script>

@@ -148,7 +148,7 @@ sermonbot diff VIDEO_ID
 sermonbot editor
 ```
 
-Open the sermon in the editor and choose **View pass differences**, or open the difference page at `/sermon/VIDEO_ID/diff`. The compare page shows both machine transcripts side by side. Click a word to hear it. Click a highlighted disagreement, then choose **Use first**, **Use second**, or **Type correction**. The chosen wording is saved in `transcript.corrected.json`. The two machine transcripts stay unchanged. Settled choices are recorded in `transcript.resolutions.json`. Timestamps appear when the word timings allow it.
+Open the sermon in the editor and choose **View pass differences**, or open the difference page at `/sermon/VIDEO_ID/diff`. The compare page shows both machine transcripts side by side, plus the corrected transcript (or the working transcript deletions will save). Click a word to hear it. Click a highlighted disagreement, then choose **Use first**, **Use second**, or **Type correction**. The chosen wording is saved in `transcript.corrected.json`. You can also select and delete words in the corrected transcript on that page. The two machine transcripts stay unchanged. Settled choices are recorded in `transcript.resolutions.json`. Timestamps appear when the word timings allow it. Space still plays the selected disagreement span.
 
 ## Analysis reports
 
@@ -218,6 +218,7 @@ sermonbot editor
 The editor binds to localhost only. The archive page lists each downloaded sermon by its YouTube video title, with the channel and date underneath. Type part of that title in the search box to find a sermon, then open it. The player heading and the browser tab use the same title. If the catalog is missing a title, SermonBot fills it from `source.info.json`, and only then falls back to the video id.
 
 - Click a word to play from that time. The word under the playhead highlights as the audio plays.
+- Shift-click another word, or drag across a run of words, to select them. Delete or Backspace removes the selected words from the corrected transcript. A Delete button appears while a selection is active. Escape clears the selection. Ctrl+Z or Cmd+Z undoes the last deletion. Remaining words keep their timestamps. Double-click to edit one word still works, and deletion keys do nothing while that edit is open.
 - Confidence highlighting shades words the model was less sure about. Low confidence is a hint to listen, not proof the word is wrong. Tune the threshold on a few of your own sermons.
 - Double-click a word to correct it in place.
 - Find and replace is on the bar above the transcript. Bible names and places are the usual repeats.

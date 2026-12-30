@@ -213,7 +213,7 @@ def test_editor_fills_missing_catalog_title_from_source_info(archive: Path) -> N
         source = script.decode("utf-8")
         load_fn = source.split("async function load()", 1)[1]
         assert load_fn.index("if (payload.has_audio)") < load_fn.index("This sermon does not have a transcript yet.")
-        save_fn = source.split("async function saveNow()", 1)[1].split("function render()", 1)[0]
+        save_fn = source.split("async function saveNow()", 1)[1].split("function selectedRange()", 1)[0]
         assert "clone(payload.working)" in save_fn
         assert "render()" in save_fn
         assert "editRevision !== revision" in save_fn
@@ -295,6 +295,142 @@ def test_resolve_choice_updates_corrected_transcript_and_align_counts(archive: P
         row = get_sermon(archive, "dQw4w9WgXcQ")
         assert row["status"] == "corrected"
         assert row["has_corrected"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _word_timings(transcript: dict) -> list[tuple[str, float, float]]:
+    return [
+        (word["word"], word["start"], word["end"])
+        for segment in transcript["segments"]
+        for word in segment["words"]
+    ]
+
+
+def test_put_corrected_with_one_word_removed_keeps_other_words(archive: Path) -> None:
+    folder = add_sermon(archive, with_audio=True, with_transcript=True)
+    second = sample_transcript()
+    second["kind"] = "machine-pass2"
+    save_pass2(folder, second)
+    machine_before = (folder / MACHINE_TRANSCRIPT).read_bytes()
+    pass2_before = (folder / MACHINE_PASS2_TRANSCRIPT).read_bytes()
+    original = sample_transcript()
+    remaining = [item for item in _word_timings(original) if item[0] != "and"]
+    server, base = start_server(archive)
+    try:
+        status, _, body = fetch(f"{base}/api/sermons/dQw4w9WgXcQ")
+        assert status == 200
+        working = json.loads(body)["working"]
+        del working["segments"][0]["words"][1]
+        status, _, body = fetch(
+            f"{base}/api/sermons/dQw4w9WgXcQ/corrected",
+            data=json.dumps(working).encode("utf-8"),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        saved = json.loads(body)
+        assert saved["ok"] is True
+        assert _word_timings(saved["working"]) == remaining
+        corrected = load_corrected(folder)
+        assert corrected is not None
+        assert _word_timings(corrected) == remaining
+        txt = (folder / TRANSCRIPT_TXT).read_text(encoding="utf-8")
+        assert txt == "Grace peace\n\nfrom Paul\n"
+        assert (folder / MACHINE_TRANSCRIPT).read_bytes() == machine_before
+        assert (folder / MACHINE_PASS2_TRANSCRIPT).read_bytes() == pass2_before
+        row = get_sermon(archive, "dQw4w9WgXcQ")
+        assert row["status"] == "corrected"
+        assert row["has_corrected"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_put_corrected_with_word_run_removed_keeps_other_words(archive: Path) -> None:
+    folder = add_sermon(archive, with_audio=True, with_transcript=True)
+    second = sample_transcript()
+    second["kind"] = "machine-pass2"
+    save_pass2(folder, second)
+    machine_before = (folder / MACHINE_TRANSCRIPT).read_bytes()
+    pass2_before = (folder / MACHINE_PASS2_TRANSCRIPT).read_bytes()
+    original = sample_transcript()
+    remaining = [item for item in _word_timings(original) if item[0] not in {"and", "peace"}]
+    server, base = start_server(archive)
+    try:
+        status, _, body = fetch(f"{base}/api/sermons/dQw4w9WgXcQ")
+        working = json.loads(body)["working"]
+        del working["segments"][0]["words"][1:3]
+        status, _, body = fetch(
+            f"{base}/api/sermons/dQw4w9WgXcQ/corrected",
+            data=json.dumps(working).encode("utf-8"),
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        saved = json.loads(body)
+        assert _word_timings(saved["working"]) == remaining
+        corrected = load_corrected(folder)
+        assert corrected is not None
+        assert _word_timings(corrected) == remaining
+        txt = (folder / TRANSCRIPT_TXT).read_text(encoding="utf-8")
+        assert txt == "Grace\n\nfrom Paul\n"
+        assert (folder / MACHINE_TRANSCRIPT).read_bytes() == machine_before
+        assert (folder / MACHINE_PASS2_TRANSCRIPT).read_bytes() == pass2_before
+        row = get_sermon(archive, "dQw4w9WgXcQ")
+        assert row["status"] == "corrected"
+        assert row["has_corrected"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_editor_and_diff_pages_include_word_deletion_controls(archive: Path) -> None:
+    add_sermon(archive, with_audio=True, with_transcript=True)
+    server, base = start_server(archive)
+    try:
+        status, _, html = fetch(f"{base}/sermon/dQw4w9WgXcQ")
+        assert status == 200
+        assert b"Delete selected words" in html
+        assert b"Shift-click or drag to select words" in html
+        assert b"Delete or Backspace to remove selected words" in html
+        assert b"Ctrl+Z undo deletion" in html
+        assert b"View pass differences" in html
+
+        status, _, script = fetch(f"{base}/static/editor.js")
+        assert status == 200
+        source = script.decode("utf-8")
+        assert "function deleteSelected()" in source
+        assert "function undoDeletion()" in source
+        assert "event.shiftKey" in source
+        assert 'event.key === "Delete"' in source
+        assert 'event.key === "Backspace"' in source
+        assert 'event.key.toLowerCase() === "z"' in source
+        assert "if (editing" in source
+        assert "dblclick" in source
+
+        status, _, diff_html = fetch(f"{base}/sermon/dQw4w9WgXcQ/diff")
+        assert status == 200
+        assert b"Corrected transcript" in diff_html
+        assert b"corrected-transcript" in diff_html
+        assert b"Delete selected words" in diff_html
+        assert b"First pass" in diff_html
+        assert b"Second pass" in diff_html
+        assert b"Space play the selected span" in diff_html
+
+        status, _, diff_script = fetch(f"{base}/static/diff.js")
+        assert status == 200
+        diff_source = diff_script.decode("utf-8")
+        assert "function deleteSelected()" in diff_source
+        assert "function undoDeletion()" in diff_source
+        assert "function renderCorrected()" in diff_source
+        assert "/corrected" in diff_source
+        assert "event.shiftKey" in diff_source
+        assert 'event.key === "Delete"' in diff_source
+        assert "playSelectedSpan" in diff_source
+        assert 'event.key === "1"' in diff_source
+        assert 'event.key === "2"' in diff_source
     finally:
         server.shutdown()
         server.server_close()

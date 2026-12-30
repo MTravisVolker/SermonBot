@@ -253,7 +253,9 @@ def _locate_span(
     found = _search_span(words, str(block.get("first") or ""), timestamp_f, first_length)
     if found is not None:
         return found, first_length
-    raise ResolutionError("Could not find that span in the corrected transcript.")
+    # The disagreed words may have been deleted from the corrected transcript.
+    # Place the chosen wording at the original time instead of refusing the choice.
+    return _insert_index_by_time(words, timestamp_f), 0
 
 
 def _timed_words(tokens: list[str], start: float, end: float) -> list[dict[str, Any]]:

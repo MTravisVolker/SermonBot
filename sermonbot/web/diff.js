@@ -9,10 +9,258 @@ const rowsEl = document.getElementById("diff-rows");
 const editorLink = document.getElementById("editor-link");
 const videoActionsEl = document.getElementById("video-actions");
 const pipelinePanel = document.getElementById("pipeline-panel");
+const correctedPanel = document.getElementById("corrected-panel");
+const correctedTranscriptEl = document.getElementById("corrected-transcript");
+const deleteSelectedBtn = document.getElementById("delete-selected");
+const correctedSaveStatus = document.getElementById("corrected-save-status");
 
 let alignPayload = null;
 let selectedKey = null;
 let typingKey = null;
+let working = null;
+let sermonSource = "machine";
+let selectionAnchor = null;
+let selectionStart = null;
+let selectionEnd = null;
+let dragSelecting = false;
+let dragMoved = false;
+let dragStartIndex = null;
+let lastDeletion = null;
+let saveInFlight = false;
+let saveAgain = false;
+let correctedRevision = 0;
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function allWords() {
+  const words = [];
+  for (const segment of (working && working.segments) || []) {
+    for (const word of segment.words || []) {
+      words.push(word);
+    }
+  }
+  return words;
+}
+
+function correctedWordNodes() {
+  return [...correctedTranscriptEl.querySelectorAll(".word")];
+}
+
+function selectedRange() {
+  if (selectionStart == null || selectionEnd == null) {
+    return null;
+  }
+  return [Math.min(selectionStart, selectionEnd), Math.max(selectionStart, selectionEnd)];
+}
+
+function hasSelection() {
+  return Boolean(selectedRange());
+}
+
+function paintSelection() {
+  const range = selectedRange();
+  for (const node of correctedWordNodes()) {
+    const index = Number(node.dataset.index);
+    node.classList.toggle("selected", Boolean(range && index >= range[0] && index <= range[1]));
+  }
+  if (deleteSelectedBtn) {
+    deleteSelectedBtn.classList.toggle("hidden", !range);
+  }
+}
+
+function setSelection(start, end) {
+  selectionStart = start;
+  selectionEnd = end;
+  paintSelection();
+}
+
+function clearSelection() {
+  selectionStart = null;
+  selectionEnd = null;
+  paintSelection();
+}
+
+function setCorrectedStatus(text) {
+  if (correctedSaveStatus) {
+    correctedSaveStatus.textContent = text;
+  }
+}
+
+function deleteWordsInRange(from, to) {
+  let index = 0;
+  for (const segment of working.segments || []) {
+    const kept = [];
+    for (const word of segment.words || []) {
+      if (index < from || index > to) {
+        kept.push(word);
+      }
+      index += 1;
+    }
+    segment.words = kept;
+  }
+}
+
+function bindCorrectedWord(span, word) {
+  span.addEventListener("mousedown", (event) => {
+    if (event.button !== 0) {
+      return;
+    }
+    const index = Number(span.dataset.index);
+    if (event.shiftKey) {
+      event.preventDefault();
+      const anchor = selectionAnchor == null ? index : selectionAnchor;
+      selectionAnchor = anchor;
+      setSelection(anchor, index);
+      dragSelecting = false;
+      dragMoved = false;
+      return;
+    }
+    event.preventDefault();
+    dragSelecting = true;
+    dragMoved = false;
+    dragStartIndex = index;
+    selectionAnchor = index;
+    correctedTranscriptEl.classList.add("selecting");
+  });
+  span.addEventListener("mouseenter", () => {
+    if (!dragSelecting || dragStartIndex == null) {
+      return;
+    }
+    const index = Number(span.dataset.index);
+    if (index !== dragStartIndex) {
+      dragMoved = true;
+    }
+    if (dragMoved) {
+      setSelection(dragStartIndex, index);
+    }
+  });
+  span.addEventListener("click", (event) => {
+    if (event.shiftKey || dragMoved) {
+      event.preventDefault();
+      dragMoved = false;
+      return;
+    }
+    clearSelection();
+    playFrom(word.start);
+  });
+}
+
+function renderCorrected() {
+  if (!correctedPanel || !correctedTranscriptEl) {
+    return;
+  }
+  if (!working) {
+    correctedPanel.classList.add("hidden");
+    correctedTranscriptEl.replaceChildren();
+    return;
+  }
+  correctedPanel.classList.remove("hidden");
+  correctedTranscriptEl.replaceChildren();
+  let wordCounter = 0;
+  for (const segment of working.segments || []) {
+    const p = document.createElement("p");
+    p.className = "segment";
+    (segment.words || []).forEach((word) => {
+      const span = document.createElement("span");
+      span.className = "word";
+      span.dataset.index = String(wordCounter);
+      span.textContent = word.word;
+      if (word.edited) {
+        span.classList.add("edited");
+      }
+      bindCorrectedWord(span, word);
+      p.append(span, document.createTextNode(" "));
+      wordCounter += 1;
+    });
+    correctedTranscriptEl.append(p);
+  }
+  paintSelection();
+  setCorrectedStatus(sermonSource === "corrected" ? "Corrected transcript" : "Working transcript");
+}
+
+async function saveCorrected() {
+  if (!working) {
+    return;
+  }
+  if (saveInFlight) {
+    saveAgain = true;
+    return;
+  }
+  saveInFlight = true;
+  const revision = correctedRevision;
+  setCorrectedStatus("Saving…");
+  try {
+    const response = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}/corrected`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(working),
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(payload.error || "Save failed");
+    }
+    if (correctedRevision !== revision) {
+      saveAgain = true;
+    } else {
+      if (payload.working) {
+        working = clone(payload.working);
+      }
+      sermonSource = "corrected";
+      renderCorrected();
+      setCorrectedStatus(`Saved ${payload.updated_at || ""}`.trim());
+    }
+  } finally {
+    saveInFlight = false;
+    if (saveAgain) {
+      saveAgain = false;
+      saveCorrected().catch((error) => setCorrectedStatus(`Save failed: ${error.message}`));
+    }
+  }
+}
+
+async function reloadWorking() {
+  const response = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}`);
+  const payload = await response.json();
+  if (!response.ok) {
+    throw new Error(payload.error || "Could not load sermon");
+  }
+  working = clone(payload.working || payload.machine);
+  sermonSource = payload.source || (payload.corrected ? "corrected" : "machine");
+  selectionAnchor = null;
+  lastDeletion = null;
+  clearSelection();
+  renderCorrected();
+}
+
+function deleteSelected() {
+  if (!working) {
+    return;
+  }
+  const range = selectedRange();
+  if (!range) {
+    return;
+  }
+  lastDeletion = clone(working);
+  deleteWordsInRange(range[0], range[1]);
+  correctedRevision += 1;
+  clearSelection();
+  renderCorrected();
+  saveCorrected().catch((error) => setCorrectedStatus(`Save failed: ${error.message}`));
+}
+
+function undoDeletion() {
+  if (!lastDeletion) {
+    return;
+  }
+  working = clone(lastDeletion);
+  lastDeletion = null;
+  correctedRevision += 1;
+  clearSelection();
+  renderCorrected();
+  saveCorrected().catch((error) => setCorrectedStatus(`Save failed: ${error.message}`));
+}
 
 function spanKey(block) {
   return `${block.op}:${block.first_index}:${block.second_index}`;
@@ -287,6 +535,7 @@ async function saveChoice(block, source, text) {
   }
   typingKey = null;
   alignPayload = payload;
+  reloadWorking().catch(showError);
   const remaining = unresolvedBlocks();
   const keys = disagreementBlocks().map(spanKey);
   const current = keys.indexOf(spanKey(block));
@@ -316,8 +565,34 @@ function typingInField() {
   return Boolean(active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable));
 }
 
+if (deleteSelectedBtn) {
+  deleteSelectedBtn.addEventListener("click", deleteSelected);
+}
+document.addEventListener("mouseup", () => {
+  dragSelecting = false;
+  dragStartIndex = null;
+  if (correctedTranscriptEl) {
+    correctedTranscriptEl.classList.remove("selecting");
+  }
+});
+
 document.addEventListener("keydown", (event) => {
   if (typingInField()) {
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+    event.preventDefault();
+    undoDeletion();
+    return;
+  }
+  if (event.key === "Escape" && hasSelection()) {
+    event.preventDefault();
+    clearSelection();
+    return;
+  }
+  if ((event.key === "Delete" || event.key === "Backspace") && hasSelection()) {
+    event.preventDefault();
+    deleteSelected();
     return;
   }
   const block = selectedBlock();
@@ -393,6 +668,12 @@ async function load() {
   if (sermon.has_audio) {
     audio.src = `/api/sermons/${encodeURIComponent(sermonId)}/audio`;
   }
+  working = clone(sermon.working || sermon.machine);
+  sermonSource = sermon.source || (sermon.corrected ? "corrected" : "machine");
+  selectionAnchor = null;
+  lastDeletion = null;
+  clearSelection();
+  renderCorrected();
   const alignResponse = await fetch(`/api/sermons/${encodeURIComponent(sermonId)}/align`);
   const payload = await alignResponse.json();
   if (!alignResponse.ok) {
