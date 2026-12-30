@@ -429,6 +429,17 @@ class EditorHandler(BaseHTTPRequestHandler):
                 title = item.get("title") or item.get("id") or "sermon"
                 self._update_job({"message": f"Preparing {title}."})
                 prepare_folder(folder)
+                info = read_source_info(folder)
+                refresh_from_folder(
+                    self.archive,
+                    str(item.get("id") or info.get("id") or ""),
+                    folder,
+                    title=info.get("title") or item.get("title"),
+                    channel=info.get("channel"),
+                    url=info.get("url"),
+                    upload_date=info.get("upload_date"),
+                    duration=info.get("duration"),
+                )
                 prepared.append(item["id"])
                 self._update_job({"message": f"Prepared {title}."})
 
