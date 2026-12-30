@@ -20,11 +20,73 @@
     <button type="submit">List videos</button>
   </form>
 
+  <section id="job-panel" class="job-panel hidden" aria-live="polite">
+    <p id="job-step" class="job-step"></p>
+    <div id="job-progress" class="job-progress hidden">
+      <div class="job-progress-track">
+        <div id="job-progress-bar" class="job-progress-bar"></div>
+      </div>
+      <p id="job-progress-label" class="job-progress-label"></p>
+    </div>
+    <ol id="job-log" class="job-log"></ol>
+  </section>
+
   <div id="toolbar" class="search-row hidden">
-    <button id="select-all" type="button">Check all</button>
-    <button id="select-none" type="button">Uncheck all</button>
+    <button id="select-all" type="button">Check all shown</button>
+    <button id="select-none" type="button">Uncheck all shown</button>
     <button id="save-selection" type="button">Save selection</button>
     <button id="download-selected" type="button">Download selected</button>
+  </div>
+
+  <form id="filters" class="filter-panel hidden">
+    <label>Title
+      <input id="filter-title" type="search" placeholder="Contains" autocomplete="off">
+    </label>
+    <label>Channel
+      <input id="filter-channel" type="search" placeholder="Contains" autocomplete="off">
+    </label>
+    <label>From
+      <input id="filter-from" type="date">
+    </label>
+    <label>To
+      <input id="filter-to" type="date">
+    </label>
+    <label>Type
+      <select id="filter-type">
+        <option value="">All</option>
+        <option value="regular">Regular</option>
+        <option value="live">Live recording</option>
+      </select>
+    </label>
+    <label>Min minutes
+      <input id="filter-min-duration" type="number" min="0" step="1" placeholder="Any">
+    </label>
+    <label>Max minutes
+      <input id="filter-max-duration" type="number" min="0" step="1" placeholder="Any">
+    </label>
+    <label>Archive
+      <select id="filter-archive">
+        <option value="">All</option>
+        <option value="new">Not in archive</option>
+        <option value="saved">Already in archive</option>
+      </select>
+    </label>
+    <label>Per page
+      <select id="page-size">
+        <option value="10" selected>10</option>
+        <option value="25">25</option>
+        <option value="50">50</option>
+        <option value="100">100</option>
+        <option value="all">All</option>
+      </select>
+    </label>
+    <button id="clear-filters" type="button">Clear filters</button>
+  </form>
+
+  <div id="pager" class="search-row pager hidden">
+    <button id="page-prev" type="button">Previous</button>
+    <p id="page-label" class="page-label"></p>
+    <button id="page-next" type="button">Next</button>
   </div>
 
   <p id="status" class="status">Paste a channel or playlist URL to list videos.</p>

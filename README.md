@@ -82,10 +82,13 @@ sermonbot editor --cookies-from-browser chrome
 
 On the video list:
 
-1. Paste a channel, playlist, or video URL and choose **List videos**. Listing uses the same channel and playlist discovery as download, including regular videos and live or past-live recordings. It does not download audio.
-2. Every video starts checked. Uncheck any video you do not want.
-3. For each video, set a start time and an end time if the recording has extra audio around the sermon. Times can be seconds, `mm:ss`, or `hh:mm:ss`. Leave start empty to keep the beginning. Leave end empty to keep the end of the recording.
-4. Choose **Save selection** to keep the checks and trim times for a later run, or **Download selected** to download only the checked videos.
+1. Paste a channel, playlist, or video URL and choose **List videos**. Listing uses the same channel and playlist discovery as download, including regular videos and live or past-live recordings. It does not download audio. While listing or downloading, the page shows the current step and recent messages that used to appear only in the terminal. A progress bar appears only while downloading, and it counts selected videos finished out of selected videos. Listing does not know the full total in advance, so it does not show a percent bar.
+2. Every video starts checked. Uncheck any video you do not want. The list shows 10 videos per page. Use **Per page** to show 25, 50, 100, or all videos. Checks and trim times stay in place when you change pages.
+3. Filter the listed videos by title, channel, date range, live recording versus regular video, duration in minutes, or whether the sermon is already in the archive. Filters hide rows. They do not clear checks or trim times on hidden videos. **Check all shown** and **Uncheck all shown** apply to the videos that match the current filters.
+4. For each video, set a start time and an end time if the recording has extra audio around the sermon. Times can be seconds, `mm:ss`, or `hh:mm:ss`. Leave start empty to keep the beginning. Leave end empty to keep the end of the recording.
+5. Choose **Save selection** to keep the checks and trim times for a later run, or **Download selected** to download only the checked videos.
+
+Date filters use a date from the listing when YouTube provides one. If a listed video has no date, a saved sermon's archive date is used when that video is already downloaded. Videos with no date are hidden while a date range is set.
 
 The original downloaded audio stays in `audio.source.*`. Prepare writes a separate `audio.sermon.wav` for the trim range, then builds the playback copy and the transcription copy from that range. Transcription uses the prepared transcription copy, so it follows the same trim.
 
@@ -268,7 +271,7 @@ Keep the source audio and the corrected transcript. The 16 kHz FLAC can be rebui
 pytest
 ```
 
-The tests cover download skipping, channel listing parse from fixtures, listing videos without downloading, skipping unchecked videos, ffmpeg prep, trimming a local audio fixture, catalog search, filling a missing catalog title from `source.info.json`, editor save behavior, the video-list page, the doctor checks, second-pass file layout, transcript diffs, overlapping report chunks, the final whole-sermon report pass with a fake client, quote rejection, and report writing with a fake API response. They do not download from YouTube, run `large-v3`, or call a live analysis API.
+The tests cover download skipping, channel listing parse from fixtures, listing videos without downloading, skipping unchecked videos, listing and download status messages, ffmpeg prep, trimming a local audio fixture, catalog search, filling a missing catalog title from `source.info.json`, editor save behavior, the video-list page, the doctor checks, second-pass file layout, transcript diffs, overlapping report chunks, the final whole-sermon report pass with a fake client, quote rejection, and report writing with a fake API response. They do not download from YouTube, run `large-v3`, or call a live analysis API.
 
 ## Not in this build
 

@@ -15,8 +15,23 @@ class FakeRunner:
     def list_entries(self, url: str) -> list[dict]:
         if "playlist" in url:
             return [
-                {"id": "dQw4w9WgXcQ", "title": "Already saved", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
-                {"id": "abcdefghijk", "title": "New sermon", "url": "https://www.youtube.com/watch?v=abcdefghijk"},
+                {
+                    "id": "dQw4w9WgXcQ",
+                    "title": "Already saved",
+                    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    "channel": "Example Church",
+                    "duration": 120,
+                    "upload_date": "20260315",
+                },
+                {
+                    "id": "abcdefghijk",
+                    "title": "New sermon",
+                    "url": "https://www.youtube.com/watch?v=abcdefghijk",
+                    "channel": "Example Church",
+                    "duration": 2400,
+                    "upload_date": "20260316",
+                    "live_status": "was_live",
+                },
             ]
         return [{"id": "dQw4w9WgXcQ", "title": "Already saved", "url": url}]
 

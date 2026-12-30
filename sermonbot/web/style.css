@@ -132,7 +132,7 @@ audio { width: 100%; }
 }
 .machine-head { display: flex; justify-content: space-between; align-items: center; }
 .machine-text { white-space: pre-wrap; }
-.hidden { display: none; }
+.hidden { display: none !important; }
 .button-link {
   display: inline-block;
   border: 1px solid var(--line);
@@ -156,6 +156,58 @@ audio { width: 100%; }
   padding: 0.7rem 0.85rem;
 }
 .diff-item div { color: var(--muted); font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.92rem; }
+.job-panel, .filter-panel, .pager {
+  width: min(980px, calc(100% - 2rem));
+  margin-left: auto;
+  margin-right: auto;
+}
+.job-panel, .filter-panel {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.9rem 1rem;
+  margin-top: 0.8rem;
+}
+.job-step { margin: 0 0 0.5rem; font-family: ui-sans-serif, system-ui, sans-serif; }
+.job-progress-track {
+  height: 0.55rem;
+  background: #efe4d2;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.job-progress-bar {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+}
+.job-progress-label, .page-label, .job-log {
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.job-log {
+  margin: 0.6rem 0 0;
+  padding-left: 1.2rem;
+  max-height: 10rem;
+  overflow: auto;
+}
+.filter-panel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem 0.9rem;
+  align-items: end;
+}
+.filter-panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.filter-panel input, .filter-panel select { min-width: 8rem; }
+.pager { margin-top: 0.8rem; }
+.page-label { margin: 0; }
 .video-row {
   display: grid;
   grid-template-columns: auto 1fr auto;

@@ -9,7 +9,7 @@ import pytest
 from sermonbot.audio import prepare_folder, probe
 from sermonbot.download import download_url
 from sermonbot.paths import AUDIO_SERMON, TRIM_FILE, find_sermon_folder, source_audio_path
-from sermonbot.selection import list_available_videos, load_selection, save_selection
+from sermonbot.selection import listed_upload_date, list_available_videos, load_selection, save_selection
 from sermonbot.trim import parse_timestamp, save_trim, write_sermon_audio
 from tests.conftest import add_sermon, write_wav
 from tests.test_channel import ChannelRunner
@@ -34,6 +34,12 @@ def test_parse_timestamp_accepts_seconds_and_clock_times() -> None:
     assert parse_timestamp("1:02:03") == 3723
     with pytest.raises(ValueError, match="Invalid time"):
         parse_timestamp("noon")
+
+
+def test_listed_upload_date_reads_listing_dates_and_timestamps() -> None:
+    assert listed_upload_date({"upload_date": "20260316"}) == "2026-03-16"
+    assert listed_upload_date({"timestamp": 1773619200}) == "2026-03-16"
+    assert listed_upload_date({}) is None
 
 
 def test_list_playlist_videos_without_download(archive: Path) -> None:

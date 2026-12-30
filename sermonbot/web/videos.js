@@ -7,9 +7,31 @@ const selectAllBtn = document.getElementById("select-all");
 const selectNoneBtn = document.getElementById("select-none");
 const saveBtn = document.getElementById("save-selection");
 const downloadBtn = document.getElementById("download-selected");
+const jobPanel = document.getElementById("job-panel");
+const jobStep = document.getElementById("job-step");
+const jobProgress = document.getElementById("job-progress");
+const jobProgressBar = document.getElementById("job-progress-bar");
+const jobProgressLabel = document.getElementById("job-progress-label");
+const jobLog = document.getElementById("job-log");
+const filtersEl = document.getElementById("filters");
+const pagerEl = document.getElementById("pager");
+const pagePrevBtn = document.getElementById("page-prev");
+const pageNextBtn = document.getElementById("page-next");
+const pageLabel = document.getElementById("page-label");
+const pageSizeEl = document.getElementById("page-size");
+const filterTitleEl = document.getElementById("filter-title");
+const filterChannelEl = document.getElementById("filter-channel");
+const filterFromEl = document.getElementById("filter-from");
+const filterToEl = document.getElementById("filter-to");
+const filterTypeEl = document.getElementById("filter-type");
+const filterMinDurationEl = document.getElementById("filter-min-duration");
+const filterMaxDurationEl = document.getElementById("filter-max-duration");
+const filterArchiveEl = document.getElementById("filter-archive");
+const clearFiltersBtn = document.getElementById("clear-filters");
 
 let currentUrl = "";
 let videos = [];
+let page = 0;
 
 function formatDuration(seconds) {
   if (seconds == null || Number.isNaN(Number(seconds))) {
@@ -23,6 +45,88 @@ function formatDuration(seconds) {
     return `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
   }
   return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+function isLiveVideo(video) {
+  return video.live_status === "was_live" || video.source_tab === "streams";
+}
+
+function persistVisibleEdits() {
+  for (const row of listEl.querySelectorAll("li")) {
+    const video = videos.find((item) => item.id === row.dataset.id);
+    if (!video) {
+      continue;
+    }
+    video.selected = row.querySelector(".video-selected").checked;
+    video.start = row.querySelector(".video-start").value;
+    video.end = row.querySelector(".video-end").value;
+  }
+}
+
+function pageSize() {
+  if (pageSizeEl.value === "all") {
+    return Math.max(filteredVideos().length, 1);
+  }
+  return Number(pageSizeEl.value) || 10;
+}
+
+function filteredVideos() {
+  const title = filterTitleEl.value.trim().toLowerCase();
+  const channel = filterChannelEl.value.trim().toLowerCase();
+  const from = filterFromEl.value;
+  const to = filterToEl.value;
+  const type = filterTypeEl.value;
+  const minMinutes = filterMinDurationEl.value === "" ? null : Number(filterMinDurationEl.value);
+  const maxMinutes = filterMaxDurationEl.value === "" ? null : Number(filterMaxDurationEl.value);
+  const archive = filterArchiveEl.value;
+  return videos.filter((video) => {
+    if (title && !String(video.title || video.id).toLowerCase().includes(title)) {
+      return false;
+    }
+    if (channel && !String(video.channel || "").toLowerCase().includes(channel)) {
+      return false;
+    }
+    if (from || to) {
+      const date = video.upload_date || "";
+      if (!date) {
+        return false;
+      }
+      if (from && date < from) {
+        return false;
+      }
+      if (to && date > to) {
+        return false;
+      }
+    }
+    if (type === "live" && !isLiveVideo(video)) {
+      return false;
+    }
+    if (type === "regular" && isLiveVideo(video)) {
+      return false;
+    }
+    if (minMinutes != null && !Number.isNaN(minMinutes)) {
+      if (video.duration == null || Number(video.duration) < minMinutes * 60) {
+        return false;
+      }
+    }
+    if (maxMinutes != null && !Number.isNaN(maxMinutes)) {
+      if (video.duration == null || Number(video.duration) > maxMinutes * 60) {
+        return false;
+      }
+    }
+    if (archive === "saved" && !video.already_downloaded) {
+      return false;
+    }
+    if (archive === "new" && video.already_downloaded) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function pageCount(matches) {
+  const size = pageSizeEl.value === "all" ? Math.max(matches.length, 1) : pageSize();
+  return Math.max(1, Math.ceil(matches.length / size) || 1);
 }
 
 function videoRow(video) {
@@ -48,10 +152,10 @@ function videoRow(video) {
   meta.className = "meta";
   const bits = [
     video.id,
+    video.upload_date || null,
     formatDuration(video.duration),
     video.channel || null,
-    video.live_status === "was_live" ? "live recording" : null,
-    video.source_tab === "streams" ? "streams" : null,
+    isLiveVideo(video) ? "live recording" : "regular",
     video.already_downloaded ? "already in archive" : null,
   ].filter(Boolean);
   meta.textContent = bits.join(" · ");
@@ -79,54 +183,143 @@ function videoRow(video) {
   endLabel.append(end);
   times.append(startLabel, endLabel);
 
-  checkbox.addEventListener("change", updateStatus);
+  checkbox.addEventListener("change", () => {
+    persistVisibleEdits();
+    updateStatus();
+  });
+  start.addEventListener("change", persistVisibleEdits);
+  end.addEventListener("change", persistVisibleEdits);
   row.append(checkLabel, info, times);
   li.append(row);
   return li;
 }
 
 function collectSelection() {
-  const rows = [...listEl.querySelectorAll("li")];
+  persistVisibleEdits();
   return {
     url: currentUrl,
-    videos: rows.map((row) => {
-      const id = row.dataset.id;
-      const source = videos.find((item) => item.id === id) || { id };
-      return {
-        id,
-        title: source.title,
-        url: source.url,
-        selected: row.querySelector(".video-selected").checked,
-        start: row.querySelector(".video-start").value.trim(),
-        end: row.querySelector(".video-end").value.trim(),
-      };
-    }),
+    videos: videos.map((video) => ({
+      id: video.id,
+      title: video.title,
+      url: video.url,
+      selected: video.selected !== false,
+      start: String(video.start || "").trim(),
+      end: String(video.end || "").trim(),
+    })),
   };
 }
 
-function updateStatus() {
-  const total = listEl.querySelectorAll("li").length;
-  const selected = listEl.querySelectorAll(".video-selected:checked").length;
-  if (!total) {
+function honestProgress(progress) {
+  if (!progress || typeof progress !== "object") {
+    return null;
+  }
+  const done = Number(progress.done);
+  const total = Number(progress.total);
+  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0) {
+    return null;
+  }
+  return { done: Math.max(0, Math.min(done, total)), total };
+}
+
+function renderJob(payload) {
+  const running = payload.status === "running";
+  const hasMessages = Boolean((payload.messages || []).length || payload.message);
+  if (!running && !hasMessages) {
+    jobPanel.classList.add("hidden");
     return;
   }
-  statusEl.textContent = `${total} video${total === 1 ? "" : "s"}, ${selected} checked. Uncheck any you do not want. Empty start keeps the beginning. Empty end keeps the end.`;
+  jobPanel.classList.remove("hidden");
+  jobStep.textContent = payload.message || payload.status || "";
+  const progress = honestProgress(payload.progress);
+  if (progress && payload.kind === "download") {
+    jobProgress.classList.remove("hidden");
+    const percent = Math.round((progress.done / progress.total) * 100);
+    jobProgressBar.style.width = `${percent}%`;
+    jobProgressLabel.textContent = `${progress.done} of ${progress.total} selected videos finished`;
+  } else {
+    jobProgress.classList.add("hidden");
+    jobProgressBar.style.width = "0%";
+    jobProgressLabel.textContent = "";
+  }
+  jobLog.replaceChildren();
+  for (const line of payload.messages || []) {
+    const item = document.createElement("li");
+    item.textContent = line;
+    jobLog.append(item);
+  }
+}
+
+function updateStatus() {
+  const matches = filteredVideos();
+  const selected = videos.filter((video) => video.selected !== false).length;
+  if (!videos.length) {
+    return;
+  }
+  const shown = matches.length;
+  const undated = (filterFromEl.value || filterToEl.value)
+    ? videos.filter((video) => !video.upload_date).length
+    : 0;
+  const extra = undated
+    ? ` ${undated} video${undated === 1 ? "" : "s"} without a listing date ${undated === 1 ? "is" : "are"} hidden while a date range is set.`
+    : "";
+  statusEl.textContent = `${shown} shown of ${videos.length} video${videos.length === 1 ? "" : "s"}, ${selected} checked. Uncheck any you do not want. Empty start keeps the beginning. Empty end keeps the end.${extra}`;
+}
+
+function renderPage({ persist = true } = {}) {
+  if (persist) {
+    persistVisibleEdits();
+  }
+  const matches = filteredVideos();
+  const pages = pageCount(matches);
+  if (page >= pages) {
+    page = pages - 1;
+  }
+  if (page < 0) {
+    page = 0;
+  }
+  const size = pageSizeEl.value === "all" ? Math.max(matches.length, 1) : pageSize();
+  const start = page * size;
+  const slice = matches.slice(start, start + size);
+  listEl.replaceChildren();
+  for (const video of slice) {
+    listEl.append(videoRow(video));
+  }
+  const hasList = videos.length > 0;
+  toolbar.classList.toggle("hidden", !hasList);
+  filtersEl.classList.toggle("hidden", !hasList);
+  pagerEl.classList.toggle("hidden", !hasList);
+  pagePrevBtn.disabled = page <= 0;
+  pageNextBtn.disabled = page >= pages - 1;
+  if (!matches.length && hasList) {
+    pageLabel.textContent = "No videos match these filters.";
+  } else if (hasList) {
+    const first = matches.length ? start + 1 : 0;
+    const last = start + slice.length;
+    pageLabel.textContent = `Page ${page + 1} of ${pages} · ${first}–${last} of ${matches.length}`;
+  } else {
+    pageLabel.textContent = "";
+  }
+  updateStatus();
 }
 
 function render(payload) {
   currentUrl = payload.url || currentUrl;
-  videos = payload.videos || [];
-  listEl.replaceChildren();
+  videos = (payload.videos || []).map((video) => ({
+    ...video,
+    selected: video.selected !== false,
+    start: video.start || "",
+    end: video.end || "",
+  }));
+  page = 0;
   if (!videos.length) {
     toolbar.classList.add("hidden");
+    filtersEl.classList.add("hidden");
+    pagerEl.classList.add("hidden");
+    listEl.replaceChildren();
     statusEl.textContent = "No videos found at that URL.";
     return;
   }
-  toolbar.classList.remove("hidden");
-  for (const video of videos) {
-    listEl.append(videoRow(video));
-  }
-  updateStatus();
+  renderPage();
 }
 
 async function readJson(response) {
@@ -137,13 +330,48 @@ async function readJson(response) {
   return payload;
 }
 
+function wait(ms) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+async function pollJob() {
+  while (true) {
+    const response = await fetch("/api/videos/status");
+    const payload = await readJson(response);
+    renderJob(payload);
+    if (payload.status !== "running") {
+      downloadBtn.disabled = false;
+      return payload;
+    }
+    statusEl.textContent = payload.message || "Working…";
+    await wait(400);
+  }
+}
+
 async function listVideos(url) {
+  persistVisibleEdits();
   statusEl.textContent = "Listing videos…";
   toolbar.classList.add("hidden");
+  filtersEl.classList.add("hidden");
+  pagerEl.classList.add("hidden");
   listEl.replaceChildren();
-  const response = await fetch(`/api/videos?url=${encodeURIComponent(url)}`);
-  const payload = await readJson(response);
+  jobPanel.classList.remove("hidden");
+  jobStep.textContent = "Listing videos…";
+  jobProgress.classList.add("hidden");
+  jobLog.replaceChildren();
+  const response = await fetch("/api/videos/list", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  await readJson(response);
   history.replaceState(null, "", `/videos?url=${encodeURIComponent(url)}`);
+  const payload = await pollJob();
+  if (payload.status === "error") {
+    throw new Error(payload.message || "Listing failed.");
+  }
   render(payload);
 }
 
@@ -159,17 +387,6 @@ async function saveSelection() {
   statusEl.textContent = `Saved ${checked} checked video${checked === 1 ? "" : "s"} and trim times.`;
 }
 
-async function pollDownload() {
-  const response = await fetch("/api/videos/status");
-  const payload = await readJson(response);
-  statusEl.textContent = payload.message || payload.status;
-  if (payload.status === "running") {
-    window.setTimeout(pollDownload, 800);
-    return;
-  }
-  downloadBtn.disabled = false;
-}
-
 async function downloadSelected() {
   downloadBtn.disabled = true;
   statusEl.textContent = "Saving selection and starting download…";
@@ -180,7 +397,17 @@ async function downloadSelected() {
     body: JSON.stringify(payload),
   });
   await readJson(response);
-  await pollDownload();
+  const job = await pollJob();
+  if (job.status === "error") {
+    throw new Error(job.message || "Download failed.");
+  }
+  statusEl.textContent = job.message || job.status;
+}
+
+function applyFilters() {
+  persistVisibleEdits();
+  page = 0;
+  renderPage();
 }
 
 form.addEventListener("submit", (event) => {
@@ -196,17 +423,19 @@ form.addEventListener("submit", (event) => {
 });
 
 selectAllBtn.addEventListener("click", () => {
-  for (const box of listEl.querySelectorAll(".video-selected")) {
-    box.checked = true;
+  persistVisibleEdits();
+  for (const video of filteredVideos()) {
+    video.selected = true;
   }
-  updateStatus();
+  renderPage({ persist: false });
 });
 
 selectNoneBtn.addEventListener("click", () => {
-  for (const box of listEl.querySelectorAll(".video-selected")) {
-    box.checked = false;
+  persistVisibleEdits();
+  for (const video of filteredVideos()) {
+    video.selected = false;
   }
-  updateStatus();
+  renderPage({ persist: false });
 });
 
 saveBtn.addEventListener("click", () => {
@@ -220,6 +449,54 @@ downloadBtn.addEventListener("click", () => {
     downloadBtn.disabled = false;
     statusEl.textContent = error.message;
   });
+});
+
+pagePrevBtn.addEventListener("click", () => {
+  persistVisibleEdits();
+  page -= 1;
+  renderPage();
+});
+
+pageNextBtn.addEventListener("click", () => {
+  persistVisibleEdits();
+  page += 1;
+  renderPage();
+});
+
+pageSizeEl.addEventListener("change", () => {
+  persistVisibleEdits();
+  page = 0;
+  renderPage();
+});
+
+for (const el of [
+  filterTitleEl,
+  filterChannelEl,
+  filterFromEl,
+  filterToEl,
+  filterTypeEl,
+  filterMinDurationEl,
+  filterMaxDurationEl,
+  filterArchiveEl,
+]) {
+  el.addEventListener("input", applyFilters);
+  el.addEventListener("change", applyFilters);
+}
+
+clearFiltersBtn.addEventListener("click", () => {
+  filterTitleEl.value = "";
+  filterChannelEl.value = "";
+  filterFromEl.value = "";
+  filterToEl.value = "";
+  filterTypeEl.value = "";
+  filterMinDurationEl.value = "";
+  filterMaxDurationEl.value = "";
+  filterArchiveEl.value = "";
+  applyFilters();
+});
+
+filtersEl.addEventListener("submit", (event) => {
+  event.preventDefault();
 });
 
 const initial = new URLSearchParams(location.search).get("url") || "";
