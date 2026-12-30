@@ -255,15 +255,15 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
         pass_number=2 if getattr(args, "second_pass", False) else 1,
     )
     if not results:
-        print("No sermons to transcribe.")
+        print("No sermons to transcribe.", flush=True)
         return 1
     label = "Second-pass transcribed" if getattr(args, "second_pass", False) else "Transcribed"
     for item in results:
-        print(f"{label} {item['id']} with {item['model']} ({item['segments']} segments)")
+        print(f"{label} {item['id']} with {item['model']} ({item['segments']} segments)", flush=True)
     if getattr(args, "second_pass", False):
         diffs = diff_archive(args.archive, args.sermon_id)
         for item in diffs:
-            print(f"Wrote {item['difference_count']} difference(s) for {item['id']}")
+            print(f"Wrote {item['difference_count']} difference(s) for {item['id']}", flush=True)
     return 0
 
 
