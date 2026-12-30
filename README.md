@@ -133,13 +133,21 @@ sermonbot report VIDEO_ID
 sermonbot report VIDEO_ID --show
 ```
 
-If neither `XAI_API_KEY` nor `SERMONBOT_LLM_API_KEY` is set, the report command stops and names `XAI_API_KEY`. The report covers:
+If neither `XAI_API_KEY` nor `SERMONBOT_LLM_API_KEY` is set, the report command stops and names `XAI_API_KEY`. The report gathers evidence for three questions, using only the transcript:
 
-- how the teaching speaks about men, including language the model judges hostile or belittling toward men, with quotes
-- claims the model thinks do not align with the Bible, each with the Bible passage the model cites
-- every rebuke or admonishment, who or which group it addresses, and whether the addressee is men, women, both, or unspecified
+- how the sermon speaks about men, and which statements are hostile, belittling, or one-sided against men
+- which claims appear not to align with the Bible, each with the Bible passage and the Bible wording the model named
+- every rebuke or admonishment: who is addressed, whether that is men, women, both, or unspecified, and whether it is a rebuke or an admonishment
 
-Quotes that are not in the transcript are dropped. The notes are labeled as model suggestions with quotes. Doctrine notes use the Bible passages the model named as the standard.
+A rebuke is a correction, warning, charge of sin, or call to repent. Ordinary teaching, reading Scripture, prayer, and encouragement are not rebukes unless the speaker is correcting the hearers. A neutral mention of men is not hostile. The speaker’s quotation of the Bible or of someone else is not the speaker’s own claim unless the speaker adopts it. The addressee group is men or women only when the transcript names or clearly addresses that group. Doctrine notes use the Bible as the standard, not a creed, confession, or church tradition.
+
+The request is still chunked, and each sermon is still reviewed as a whole:
+
+1. The transcript is split into overlapping chunks. The overlap is large enough to keep surrounding sentences, on the order of a few paragraphs, so a rebuke or claim that crosses a boundary is not lost.
+2. The first pass reviews each chunk and collects candidate quotes.
+3. The final pass applies the same review instructions to the sermon as one document. If the full transcript fits the request, that pass receives the full transcript. If it does not fit, the pass receives a whole-sermon packet: the ordered chunk notes, every verified quote with its timestamp, and surrounding transcript text to judge context. The final pass removes duplicates, drops items that only made sense out of context, and writes the summary for the whole sermon.
+
+The saved report is the final-pass result, not a raw merge of chunk results. Quotes that are not in the transcript are dropped. Counts in the report come from those verified items. The model's summary note is kept as a suggestion. The notes are labeled as model suggestions with quotes.
 
 Files are written in the sermon folder as `report.analysis.json` and `report.analysis.md`.
 
@@ -217,7 +225,7 @@ Keep the source audio and the corrected transcript. The 16 kHz FLAC can be rebui
 pytest
 ```
 
-The tests cover download skipping, channel listing parse from fixtures, ffmpeg prep, catalog search, editor save behavior, the doctor checks, second-pass file layout, transcript diffs, and report writing with a fake API response. They do not download from YouTube, run `large-v3`, or call a live analysis API.
+The tests cover download skipping, channel listing parse from fixtures, ffmpeg prep, catalog search, editor save behavior, the doctor checks, second-pass file layout, transcript diffs, overlapping report chunks, the final whole-sermon report pass with a fake client, quote rejection, and report writing with a fake API response. They do not download from YouTube, run `large-v3`, or call a live analysis API.
 
 ## Not in this build
 
