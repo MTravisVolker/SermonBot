@@ -5,7 +5,7 @@ from pathlib import Path
 from sermonbot.diff import align_transcripts, compare_transcripts, diff_folder, diff_text
 from sermonbot.paths import TRANSCRIPT_DIFF_JSON, TRANSCRIPT_DIFF_TXT
 from sermonbot.resolutions import aligned_with_resolutions, overlay_resolutions, resolve_span
-from sermonbot.transcript import load_corrected, load_machine, load_pass2, save_machine, save_pass2
+from sermonbot.transcript import load_corrected, load_machine, load_pass2, save_corrected, save_machine, save_pass2
 from tests.conftest import add_sermon, sample_transcript
 
 
@@ -210,3 +210,30 @@ def test_custom_text_can_replace_insert_and_delete_spans(archive: Path) -> None:
     corrected = load_corrected(folder)
     text = " ".join(word["word"] for segment in corrected["segments"] for word in segment["words"])
     assert "from Paul the apostle" in text
+
+
+def test_resolve_after_deleted_disagreement_inserts_chosen_wording(archive: Path) -> None:
+    folder = _ready_folder(archive)
+    machine_before = (folder / "transcript.machine.json").read_bytes()
+    pass2_before = (folder / "transcript.machine.pass2.json").read_bytes()
+    working = sample_transcript()
+    working["segments"][1]["words"] = [working["segments"][1]["words"][0]]
+    save_corrected(folder, working)
+    align = align_transcripts(load_machine(folder), load_pass2(folder))
+    paul = next(block for block in align["blocks"] if block["first"] == "Paul")
+    resolve_span(
+        folder,
+        op=paul["op"],
+        first_index=paul["first_index"],
+        second_index=paul["second_index"],
+        source="second",
+    )
+    corrected = load_corrected(folder)
+    words = [word["word"] for segment in corrected["segments"] for word in segment["words"]]
+    assert words == ["Grace", "and", "peace", "from", "Pauline"]
+    inserted = corrected["segments"][1]["words"][1]
+    assert inserted["word"] == "Pauline"
+    assert inserted["start"] == 2.4
+    assert inserted["end"] == 3.2
+    assert (folder / "transcript.machine.json").read_bytes() == machine_before
+    assert (folder / "transcript.machine.pass2.json").read_bytes() == pass2_before

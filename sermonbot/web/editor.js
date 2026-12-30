@@ -20,6 +20,7 @@ const diffPage = document.getElementById("diff-page");
 const videoActionsEl = document.getElementById("video-actions");
 const pipelinePanel = document.getElementById("pipeline-panel");
 const transcribeBannerEl = document.getElementById("transcribe-banner");
+const deleteSelectedBtn = document.getElementById("delete-selected");
 
 let sermon = null;
 let working = null;
@@ -31,6 +32,13 @@ let editing = false;
 let saveInFlight = false;
 let saveAgain = false;
 let editRevision = 0;
+let selectionAnchor = null;
+let selectionStart = null;
+let selectionEnd = null;
+let dragSelecting = false;
+let dragMoved = false;
+let dragStartIndex = null;
+let lastDeletion = null;
 const AUTOSAVE_MS = 800;
 
 function clone(value) {
@@ -143,6 +151,127 @@ async function saveNow() {
   }
 }
 
+function selectedRange() {
+  if (selectionStart == null || selectionEnd == null) {
+    return null;
+  }
+  return [Math.min(selectionStart, selectionEnd), Math.max(selectionStart, selectionEnd)];
+}
+
+function hasSelection() {
+  return Boolean(selectedRange());
+}
+
+function paintSelection() {
+  const range = selectedRange();
+  for (const node of wordNodes()) {
+    const index = Number(node.dataset.index);
+    node.classList.toggle("selected", Boolean(range && index >= range[0] && index <= range[1]));
+  }
+  if (deleteSelectedBtn) {
+    deleteSelectedBtn.classList.toggle("hidden", !range);
+  }
+}
+
+function setSelection(start, end) {
+  selectionStart = start;
+  selectionEnd = end;
+  paintSelection();
+}
+
+function clearSelection() {
+  selectionStart = null;
+  selectionEnd = null;
+  paintSelection();
+}
+
+function deleteWordsInRange(from, to) {
+  let index = 0;
+  for (const segment of working.segments || []) {
+    const kept = [];
+    for (const word of segment.words || []) {
+      if (index < from || index > to) {
+        kept.push(word);
+      }
+      index += 1;
+    }
+    segment.words = kept;
+  }
+}
+
+function deleteSelected() {
+  if (editing || !working) {
+    return;
+  }
+  const range = selectedRange();
+  if (!range) {
+    return;
+  }
+  lastDeletion = clone(working);
+  deleteWordsInRange(range[0], range[1]);
+  clearSelection();
+  markDirty();
+  render();
+  saveNow().catch((error) => setSaveStatus(`Save failed: ${error.message}`));
+}
+
+function undoDeletion() {
+  if (!lastDeletion || editing) {
+    return;
+  }
+  working = clone(lastDeletion);
+  lastDeletion = null;
+  clearSelection();
+  markDirty();
+  render();
+  saveNow().catch((error) => setSaveStatus(`Save failed: ${error.message}`));
+}
+
+function bindWordSelection(span, word) {
+  span.addEventListener("mousedown", (event) => {
+    if (editing || event.button !== 0) {
+      return;
+    }
+    const index = Number(span.dataset.index);
+    if (event.shiftKey) {
+      event.preventDefault();
+      const anchor = selectionAnchor == null ? index : selectionAnchor;
+      selectionAnchor = anchor;
+      setSelection(anchor, index);
+      dragSelecting = false;
+      dragMoved = false;
+      return;
+    }
+    event.preventDefault();
+    dragSelecting = true;
+    dragMoved = false;
+    dragStartIndex = index;
+    selectionAnchor = index;
+    transcriptEl.classList.add("selecting");
+  });
+  span.addEventListener("mouseenter", () => {
+    if (!dragSelecting || dragStartIndex == null) {
+      return;
+    }
+    const index = Number(span.dataset.index);
+    if (index !== dragStartIndex) {
+      dragMoved = true;
+    }
+    if (dragMoved) {
+      setSelection(dragStartIndex, index);
+    }
+  });
+  span.addEventListener("click", (event) => {
+    if (event.shiftKey || dragMoved) {
+      event.preventDefault();
+      dragMoved = false;
+      return;
+    }
+    clearSelection();
+    playFromWord(word, span);
+  });
+}
+
 function render() {
   transcriptEl.replaceChildren();
   let wordCounter = 0;
@@ -163,7 +292,7 @@ function render() {
       if (word.edited) {
         span.classList.add("edited");
       }
-      span.addEventListener("click", () => playFromWord(word, span));
+      bindWordSelection(span, word);
       span.addEventListener("dblclick", (event) => {
         event.preventDefault();
         beginEdit(span);
@@ -173,6 +302,7 @@ function render() {
     });
     transcriptEl.append(p);
   }
+  paintSelection();
 }
 
 function playFromWord(word, span) {
@@ -213,6 +343,7 @@ function beginEdit(span) {
     return;
   }
   editing = true;
+  clearSelection();
   const input = document.createElement("input");
   input.type = "text";
   input.value = word.word;
@@ -472,6 +603,9 @@ async function load() {
   sermon = payload;
   machine = payload.machine;
   working = clone(payload.working || payload.machine);
+  selectionAnchor = null;
+  lastDeletion = null;
+  clearSelection();
   const title = sermonTitle(payload);
   titleEl.textContent = title;
   document.title = title;
@@ -527,6 +661,14 @@ document.getElementById("close-diff").addEventListener("click", () => diffPanel.
 document.getElementById("find-next").addEventListener("click", findNext);
 document.getElementById("replace-one").addEventListener("click", replaceCurrent);
 document.getElementById("replace-all").addEventListener("click", replaceAll);
+if (deleteSelectedBtn) {
+  deleteSelectedBtn.addEventListener("click", deleteSelected);
+}
+document.addEventListener("mouseup", () => {
+  dragSelecting = false;
+  dragStartIndex = null;
+  transcriptEl.classList.remove("selecting");
+});
 
 audio.addEventListener("timeupdate", () => {
   const node = currentWordNode(audio.currentTime);
@@ -559,6 +701,16 @@ document.addEventListener("keydown", (event) => {
   } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
     saveNow().catch((error) => setSaveStatus(`Save failed: ${error.message}`));
+  } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+    event.preventDefault();
+    undoDeletion();
+  } else if (event.key === "Escape") {
+    clearSelection();
+  } else if (event.key === "Delete" || event.key === "Backspace") {
+    if (hasSelection()) {
+      event.preventDefault();
+      deleteSelected();
+    }
   }
 });
 
