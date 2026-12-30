@@ -134,6 +134,10 @@ def align_transcripts(
             first_index=i1,
             second_index=j1,
         )
+        block["first_length"] = i2 - i1
+        block["second_length"] = j2 - j1
+        block["first_words"] = _span_words(left[i1:i2])
+        block["second_words"] = _span_words(right[j1:j2])
         blocks.append(block)
         if tag != "equal":
             difference_count += 1
@@ -146,8 +150,25 @@ def align_transcripts(
         "first_model": first.get("model"),
         "second_model": second.get("model"),
         "difference_count": difference_count,
+        "remaining_count": difference_count,
+        "resolved_count": 0,
         "blocks": blocks,
     }
+
+
+def _span_words(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for word in words:
+        text = str(word.get("word") or "").strip()
+        if not text:
+            continue
+        item: dict[str, Any] = {"word": text}
+        if word.get("start") is not None:
+            item["start"] = float(word.get("start") or 0.0)
+        if word.get("end") is not None:
+            item["end"] = float(word.get("end") or item.get("start") or 0.0)
+        items.append(item)
+    return items
 
 
 def compare_transcripts(

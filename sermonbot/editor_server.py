@@ -26,6 +26,7 @@ from sermonbot.paths import AUDIO_PLAY, REPORT_MD, find_sermon_folder, is_video_
 from sermonbot.pipeline import inspect_pipeline, run_remaining_steps
 from sermonbot.reveal import RevealError, reveal_sermon_folder
 from sermonbot.report import load_report
+from sermonbot.resolutions import ResolutionError, aligned_with_resolutions, resolve_span
 from sermonbot.selection import list_available_videos, load_selection, save_selection
 from sermonbot.transcript import (
     load_corrected,
@@ -248,6 +249,10 @@ class EditorHandler(BaseHTTPRequestHandler):
             sermon_id = path[len(prefix) : -len("/remaining")]
             self._start_remaining_sermon(sermon_id)
             return
+        if path.startswith(prefix) and path.endswith("/resolve"):
+            sermon_id = path[len(prefix) : -len("/resolve")]
+            self._resolve_span(sermon_id)
+            return
         self.do_PUT()
 
     def _handle_sermon_get(self, path: str) -> None:
@@ -307,9 +312,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                     404,
                 )
                 return
-            from sermonbot.diff import align_transcripts
-
-            self._send_json(align_transcripts(first, second, sermon_id=sermon_id))
+            self._send_json(aligned_with_resolutions(folder, sermon_id=sermon_id))
             return
         if parts[1] == "report":
             folder = find_sermon_folder(self.archive, sermon_id)
@@ -748,6 +751,52 @@ class EditorHandler(BaseHTTPRequestHandler):
                 "working": working,
             }
         )
+
+    def _resolve_span(self, sermon_id: str) -> None:
+        if not is_video_id(sermon_id):
+            self._send_json({"error": "invalid sermon id"}, 400)
+            return
+        folder = find_sermon_folder(self.archive, sermon_id)
+        if folder is None:
+            self._send_json({"error": "sermon not found"}, 404)
+            return
+        if load_machine(folder) is None:
+            self._send_json({"error": "machine transcript is required before saving corrections"}, 400)
+            return
+        if load_pass2(folder) is None:
+            self._send_json(
+                {"error": "second-pass transcript not found. Run the second transcription pass."},
+                404,
+            )
+            return
+        try:
+            payload = self._read_json()
+            saved = resolve_span(
+                folder,
+                op=str(payload.get("op") or ""),
+                first_index=int(payload.get("first_index")),
+                second_index=int(payload.get("second_index")),
+                source=str(payload.get("source") or ""),
+                text=payload.get("text"),
+                sermon_id=sermon_id,
+            )
+        except (json.JSONDecodeError, FileNotFoundError, ResolutionError, RuntimeError, TypeError, ValueError) as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        info = read_source_info(folder)
+        refresh_from_folder(
+            self.archive,
+            sermon_id,
+            folder,
+            title=info.get("title"),
+            channel=info.get("channel"),
+            url=info.get("url"),
+            upload_date=info.get("upload_date"),
+            duration=info.get("duration"),
+            status="corrected",
+            has_corrected=True,
+        )
+        self._send_json(saved)
 
     def _serve_file(self, path: Path, content_type: str | None = None) -> None:
         if not path.is_file():
