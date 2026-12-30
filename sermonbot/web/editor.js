@@ -401,6 +401,12 @@ async function load() {
   const title = sermonTitle(payload);
   titleEl.textContent = title;
   document.title = title;
+  if (payload.has_audio) {
+    audio.src = `/api/sermons/${encodeURIComponent(sermonId)}/audio`;
+  } else {
+    audio.removeAttribute("src");
+    audio.load();
+  }
   if (!working) {
     metaEl.textContent = sermonMeta(payload, null);
     transcriptEl.textContent = "This sermon does not have a transcript yet.";
@@ -412,9 +418,6 @@ async function load() {
     payload,
     payload.source === "corrected" ? "corrected transcript" : "machine transcript",
   );
-  if (payload.has_audio) {
-    audio.src = `/api/sermons/${encodeURIComponent(sermonId)}/audio`;
-  }
   render();
   setSaveStatus(payload.source === "corrected" ? "Loaded corrected transcript" : "Loaded machine transcript");
 }
