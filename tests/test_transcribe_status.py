@@ -179,6 +179,7 @@ def test_status_file_tracks_current_sermon_and_audio_progress(archive: Path, mon
 
     done = json.loads(status_path(archive).read_text(encoding="utf-8"))
     assert done["status"] == "done"
+    assert "1 succeeded" in done["last_message"]
 
 
 def test_status_endpoint_idle_and_active_payload(archive: Path) -> None:
@@ -278,11 +279,12 @@ def test_skip_line_for_existing_transcript(archive: Path, capsys, monkeypatch) -
 
 def test_transcription_error_writes_status(archive: Path) -> None:
     add_sermon(archive)
-    try:
-        transcribe_archive(archive, model_name="tiny", device="cpu", verbose=False)
-        raise AssertionError("expected missing audio to fail")
-    except FileNotFoundError:
-        pass
+    batch = transcribe_archive(archive, model_name="tiny", device="cpu", verbose=False)
+    assert batch.results == []
+    assert len(batch.failures) == 1
+    assert "audio.asr.flac" in batch.failures[0]["error"]
     payload = json.loads(status_path(archive).read_text(encoding="utf-8"))
     assert payload["status"] == "error"
-    assert "audio.asr.flac" in payload["last_message"]
+    assert "0 succeeded" in payload["last_message"]
+    assert "1 failed" in payload["last_message"]
+    assert "Grace and Peace" in payload["last_message"]

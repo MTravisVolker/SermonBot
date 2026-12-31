@@ -736,6 +736,10 @@ function formatClock(seconds) {
 }
 
 function transcribeBannerText(status) {
+  const live = String(status.last_message || "");
+  if (live.startsWith("Retrying ") || live.startsWith("Skipping ")) {
+    return live;
+  }
   const title = status.title || status.sermon_id || "sermon";
   const index = status.index || 0;
   const total = status.total || 0;
