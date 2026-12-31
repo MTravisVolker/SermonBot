@@ -32,6 +32,7 @@ from sermonbot.transcript import (
 
 DEFAULT_MODEL = "large-v3"
 DEFAULT_LANGUAGE = "en"
+CPU_WHISPER_THREADS = 12
 STATUS_STALE_SECONDS = 120
 TRANSCRIBE_MAX_ATTEMPTS = 3
 
@@ -194,7 +195,12 @@ def compute_type_for(device: str, requested: str | None = None) -> str:
     return "float16" if device == "cuda" else "int8"
 
 
-def load_model(model_name: str, device: str, compute_type: str):
+def load_model(
+    model_name: str,
+    device: str,
+    compute_type: str,
+    cpu_threads: int = CPU_WHISPER_THREADS,
+):
     prepare_cuda_runtime()
     try:
         from faster_whisper import WhisperModel
@@ -202,7 +208,12 @@ def load_model(model_name: str, device: str, compute_type: str):
         raise TranscribeError(
             "faster-whisper is not installed. Run: pip install -e ."
         ) from exc
-    return WhisperModel(model_name, device=device, compute_type=compute_type)
+    model_kwargs = {"device": device, "compute_type": compute_type}
+    if device == "cpu":
+        if cpu_threads < 1:
+            raise TranscribeError("CPU thread count must be at least 1.")
+        model_kwargs["cpu_threads"] = cpu_threads
+    return WhisperModel(model_name, **model_kwargs)
 
 
 def words_from_segment(segment: Any) -> list[dict[str, Any]]:
@@ -452,6 +463,7 @@ def transcribe_file(
     language: str = DEFAULT_LANGUAGE,
     device: str | None = None,
     compute_type: str | None = None,
+    cpu_threads: int = CPU_WHISPER_THREADS,
     vad_filter: bool = True,
     word_timestamps: bool = True,
     model: Any = None,
@@ -460,7 +472,12 @@ def transcribe_file(
 ) -> dict[str, Any]:
     resolved_device = detect_device(device)
     resolved_compute = compute_type_for(resolved_device, compute_type)
-    whisper = model or load_model(model_name, resolved_device, resolved_compute)
+    whisper = model or load_model(
+        model_name,
+        resolved_device,
+        resolved_compute,
+        cpu_threads=cpu_threads,
+    )
     segments_iter, info = whisper.transcribe(
         str(audio_path),
         language=language,
@@ -517,6 +534,7 @@ def transcribe_folder(
     language: str = DEFAULT_LANGUAGE,
     device: str | None = None,
     compute_type: str | None = None,
+    cpu_threads: int = CPU_WHISPER_THREADS,
     force: bool = False,
     model: Any = None,
     transcribe_fn: Callable[..., dict[str, Any]] | None = None,
@@ -563,6 +581,7 @@ def transcribe_folder(
         "language": language,
         "device": device,
         "compute_type": compute_type,
+        "cpu_threads": cpu_threads,
         "vad_filter": vad_filter,
         "word_timestamps": word_timestamps,
         "model": model,
@@ -589,6 +608,7 @@ def transcribe_folder_with_retries(
     language: str = DEFAULT_LANGUAGE,
     device: str | None = None,
     compute_type: str | None = None,
+    cpu_threads: int = CPU_WHISPER_THREADS,
     force: bool = False,
     model: Any = None,
     transcribe_fn: Callable[..., dict[str, Any]] | None = None,
@@ -607,6 +627,7 @@ def transcribe_folder_with_retries(
                 language=language,
                 device=device,
                 compute_type=compute_type,
+                cpu_threads=cpu_threads,
                 force=force,
                 model=model,
                 transcribe_fn=transcribe_fn,
@@ -696,6 +717,7 @@ def transcribe_archive(
     language: str = DEFAULT_LANGUAGE,
     device: str | None = None,
     compute_type: str | None = None,
+    cpu_threads: int = CPU_WHISPER_THREADS,
     force: bool = False,
     pass_number: int = 1,
     transcribe_fn: Callable[..., dict[str, Any]] | None = None,
@@ -855,6 +877,7 @@ def transcribe_archive(
                             language=folder_language,
                             device=folder_device,
                             compute_type=folder_compute,
+                            cpu_threads=cpu_threads,
                             force=force,
                             model=shared_model,
                             transcribe_fn=transcribe_fn,
@@ -970,7 +993,12 @@ def transcribe_archive(
 
                 if transcribe_fn is None:
                     if shared_model is None:
-                        shared_model = load_model(folder_model, folder_device, folder_compute)
+                        shared_model = load_model(
+                            folder_model,
+                            folder_device,
+                            folder_compute,
+                            cpu_threads=cpu_threads,
+                        )
                 started = time.monotonic()
                 try:
                     transcript = transcribe_folder_with_retries(
@@ -981,6 +1009,7 @@ def transcribe_archive(
                         language=folder_language,
                         device=folder_device,
                         compute_type=folder_compute,
+                        cpu_threads=cpu_threads,
                         force=force,
                         model=shared_model,
                         transcribe_fn=transcribe_fn,
