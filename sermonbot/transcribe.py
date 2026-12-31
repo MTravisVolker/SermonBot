@@ -98,6 +98,44 @@ def batch_summary_message(pass_number: int, succeeded: int, failures: list[dict[
     )
 
 
+WINDOWS_ENV_VAR_LIMIT = 32767
+_DLL_DIRECTORIES_ADDED: set[str] = set()
+
+
+def _path_key(entry: str) -> str:
+    return os.path.normcase(os.path.normpath(entry))
+
+
+def _split_env_path(value: str) -> list[str]:
+    return [part for part in value.split(os.pathsep) if part]
+
+
+def _prepend_missing_env_dirs(current: str, folders: list[str]) -> str:
+    """Put library folders on an environment path without repeating them.
+
+    Windows rejects an environment variable longer than 32767 characters.
+    Transcription calls this once per sermon, so PATH must stay stable.
+    """
+    existing = {_path_key(part) for part in _split_env_path(current)}
+    missing: list[str] = []
+    seen = set(existing)
+    for folder in folders:
+        key = _path_key(folder)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        missing.append(folder)
+    if not missing:
+        return current
+    prefix = os.pathsep.join(missing)
+    updated = prefix if not current else prefix + os.pathsep + current
+    if sys.platform == "win32" and len(updated) > WINDOWS_ENV_VAR_LIMIT:
+        raise TranscribeError(
+            "Windows PATH would exceed 32767 characters after adding NVIDIA library folders."
+        )
+    return updated
+
+
 def prepare_cuda_runtime() -> list[str]:
     """Expose pip-installed NVIDIA libraries to CTranslate2.
 
@@ -120,18 +158,19 @@ def prepare_cuda_runtime() -> list[str]:
             if path in added:
                 continue
             if sys.platform == "win32":
-                try:
-                    os.add_dll_directory(path)
-                except (AttributeError, OSError):
-                    pass
-                os.environ["PATH"] = path + os.pathsep + os.environ.get("PATH", "")
-            else:
-                library_dirs.append(path)
+                key = _path_key(path)
+                if key not in _DLL_DIRECTORIES_ADDED:
+                    try:
+                        os.add_dll_directory(path)
+                    except (AttributeError, OSError):
+                        pass
+                    else:
+                        _DLL_DIRECTORIES_ADDED.add(key)
+            library_dirs.append(path)
             added.append(path)
     if library_dirs:
-        current = os.environ.get("LD_LIBRARY_PATH", "")
-        prefix = os.pathsep.join(library_dirs)
-        os.environ["LD_LIBRARY_PATH"] = prefix if not current else prefix + os.pathsep + current
+        variable = "PATH" if sys.platform == "win32" else "LD_LIBRARY_PATH"
+        os.environ[variable] = _prepend_missing_env_dirs(os.environ.get(variable, ""), library_dirs)
     return added
 
 
