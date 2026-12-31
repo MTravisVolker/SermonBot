@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -20,6 +21,8 @@ from sermonbot.paths import (
     TRANSCRIBE_STATUS,
     TRANSCRIBE_STATUS_PASS1,
     TRANSCRIBE_STATUS_PASS2,
+    TRANSCRIBE_STOP_PASS1,
+    TRANSCRIBE_STOP_PASS2,
 )
 from sermonbot.transcript import (
     build_machine_transcript,
@@ -49,6 +52,7 @@ class TranscribeError(RuntimeError):
 class TranscribeBatchResult:
     results: list[dict[str, Any]] = field(default_factory=list)
     failures: list[dict[str, Any]] = field(default_factory=list)
+    stopped: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.results)
@@ -368,8 +372,98 @@ def read_pass_transcribe_status(
     return idle
 
 
+def stop_path(archive: Path, pass_number: int = 1) -> Path:
+    if pass_number == 2:
+        return Path(archive) / TRANSCRIBE_STOP_PASS2
+    return Path(archive) / TRANSCRIBE_STOP_PASS1
+
+
+def request_transcribe_stop(archive: Path, pass_number: int = 1) -> Path:
+    path = stop_path(archive, pass_number)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("stop\n", encoding="utf-8")
+    return path
+
+
+def clear_transcribe_stop(archive: Path, pass_number: int = 1) -> None:
+    try:
+        stop_path(archive, pass_number).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def transcribe_stop_requested(archive: Path, pass_number: int = 1) -> bool:
+    return stop_path(archive, pass_number).is_file()
+
+
+def stop_request_message(pass_number: int) -> str:
+    return (
+        f"Stop requested for pass {pass_number}. "
+        "Finishing the current sermon, then stopping."
+    )
+
+
+def pass_is_running(archive: Path, pass_number: int, *, now: datetime | None = None) -> bool:
+    return read_pass_transcribe_status(archive, pass_number, now=now).get("status") == "running"
+
+
 def first_pass_is_running(archive: Path, *, now: datetime | None = None) -> bool:
-    return read_pass_transcribe_status(archive, 1, now=now).get("status") == "running"
+    return pass_is_running(archive, 1, now=now)
+
+
+class TranscribeStop:
+    """Finish the current sermon, then stop. A second Ctrl+C still aborts now."""
+
+    def __init__(self, archive: Path, pass_number: int, *, verbose: bool = True) -> None:
+        self.archive = Path(archive)
+        self.pass_number = pass_number
+        self.verbose = verbose
+        self.requested = threading.Event()
+        self._announced = False
+        self._previous = None
+        self._installed = False
+
+    def install(self) -> None:
+        try:
+            self._previous = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, self._handle_sigint)
+            self._installed = True
+        except (ValueError, OSError):
+            self._installed = False
+
+    def restore(self) -> None:
+        if self._installed:
+            signal.signal(signal.SIGINT, self._previous if self._previous is not None else signal.SIG_DFL)
+            self._installed = False
+
+    def announce(self) -> None:
+        if self._announced:
+            return
+        self._announced = True
+        if self.verbose:
+            _print(
+                f"{stop_request_message(self.pass_number)} "
+                "Press Ctrl+C again to abort now."
+            )
+
+    def should_stop(self) -> bool:
+        if transcribe_stop_requested(self.archive, self.pass_number):
+            self.requested.set()
+        if self.requested.is_set():
+            self.announce()
+            return True
+        return False
+
+    def _handle_sigint(self, signum: int, frame: Any) -> None:
+        if self.requested.is_set() or transcribe_stop_requested(self.archive, self.pass_number):
+            self.restore()
+            raise KeyboardInterrupt
+        self.requested.set()
+        try:
+            request_transcribe_stop(self.archive, self.pass_number)
+        except OSError:
+            pass
+        self.announce()
 
 
 def read_transcribe_status(archive: Path, *, now: datetime | None = None) -> dict[str, Any]:
@@ -739,8 +833,21 @@ def transcribe_archive(
             latest_status = dict(saved)
             return saved
 
+    def publish_stop_request() -> None:
+        if not stop.should_stop():
+            return
+        with status_lock:
+            current = dict(latest_status) if latest_status else {}
+        if current.get("status") != "running":
+            return
+        current["last_message"] = stop_request_message(pass_number)
+        publish_status(current)
+
     def heartbeat() -> None:
         while not stop_heartbeat.wait(20):
+            if stop.should_stop():
+                publish_stop_request()
+                continue
             with status_lock:
                 if latest_status.get("status") == "running":
                     write_transcribe_status(archive, latest_status)
@@ -750,6 +857,9 @@ def transcribe_archive(
         name=f"transcribe-status-pass{pass_number}",
         daemon=True,
     )
+    clear_transcribe_stop(archive, pass_number)
+    stop = TranscribeStop(archive, pass_number, verbose=verbose)
+    stop.install()
     try:
         need_total = len(_folders_needing_pass(archive, sermon_id, pass_number, force, verbose=verbose))
         start_message = (
@@ -797,6 +907,10 @@ def transcribe_archive(
             return folder_model, folder_language, folder_device, folder_compute
 
         while True:
+            if stop.should_stop():
+                publish_stop_request()
+                batch.stopped = True
+                break
             if pass_number == 1:
                 pending = list(iter_sermon_folders(archive, sermon_id))
             else:
@@ -838,6 +952,10 @@ def transcribe_archive(
                 break
 
             for folder in pending:
+                if stop.should_stop():
+                    publish_stop_request()
+                    batch.stopped = True
+                    break
                 if folder in attempted:
                     continue
                 if pass_number == 2 and load_machine(folder) is None:
@@ -966,14 +1084,17 @@ def transcribe_archive(
                     payload = dict(_base)
                     payload["audio_position"] = float(position)
                     payload["duration"] = live_duration
-                    payload["last_message"] = _banner_message(
-                        index=int(_base["index"]),
-                        total=int(_base["total"]),
-                        title=str(_base["title"]),
-                        audio_position=float(position),
-                        duration=live_duration if isinstance(live_duration, (int, float)) else None,
-                        pass_number=pass_number,
-                    )
+                    if stop.should_stop():
+                        payload["last_message"] = stop_request_message(pass_number)
+                    else:
+                        payload["last_message"] = _banner_message(
+                            index=int(_base["index"]),
+                            total=int(_base["total"]),
+                            title=str(_base["title"]),
+                            audio_position=float(position),
+                            duration=live_duration if isinstance(live_duration, (int, float)) else None,
+                            pass_number=pass_number,
+                        )
                     publish_status(payload)
 
                 def on_retry(
@@ -1076,18 +1197,35 @@ def transcribe_archive(
                 )
                 batch.results.append(_result_row(archive, folder, transcript, info))
                 attempted.add(folder)
+                if stop.should_stop():
+                    publish_stop_request()
+                    batch.stopped = True
+                    break
 
-            if pass_number == 1 or not rescan_second_pass:
+            if batch.stopped or pass_number == 1 or not rescan_second_pass:
                 break
         stop_heartbeat.set()
         if heartbeat_thread.is_alive():
             heartbeat_thread.join(timeout=1)
-        done_message = batch_summary_message(pass_number, len(batch.results), batch.failures)
+        if batch.stopped:
+            done_message = (
+                f"Transcription pass {pass_number} stopped after the current sermon: "
+                f"{len(batch.results)} succeeded."
+            )
+            if batch.failures:
+                done_message = (
+                    batch_summary_message(pass_number, len(batch.results), batch.failures)
+                    + " Stopped after the current sermon."
+                )
+            status_name = "stopped"
+        else:
+            done_message = batch_summary_message(pass_number, len(batch.results), batch.failures)
+            status_name = "error" if batch.failures else "done"
         if verbose:
             _print(done_message)
         publish_status(
             {
-                "status": "error" if batch.failures else "done",
+                "status": status_name,
                 "pass_number": pass_number,
                 "model": model_name,
                 "device": resolved_device,
@@ -1100,6 +1238,26 @@ def transcribe_archive(
                 "last_message": done_message,
             },
         )
+    except KeyboardInterrupt:
+        stop_heartbeat.set()
+        if heartbeat_thread.is_alive():
+            heartbeat_thread.join(timeout=1)
+        publish_status(
+            {
+                "status": "error",
+                "pass_number": pass_number,
+                "model": model_name,
+                "device": resolved_device,
+                "sermon_id": None,
+                "title": None,
+                "index": None,
+                "total": None,
+                "audio_position": None,
+                "duration": None,
+                "last_message": "Transcription interrupted.",
+            },
+        )
+        raise
     except Exception as exc:
         stop_heartbeat.set()
         if heartbeat_thread.is_alive():
@@ -1121,6 +1279,8 @@ def transcribe_archive(
         )
         raise
     finally:
+        stop.restore()
+        clear_transcribe_stop(archive, pass_number)
         stop_heartbeat.set()
         if heartbeat_thread.is_alive():
             heartbeat_thread.join(timeout=1)

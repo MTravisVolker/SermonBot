@@ -32,6 +32,8 @@ from sermonbot.transcribe import (
     DEFAULT_MODEL,
     TranscribeError,
     batch_summary_message,
+    pass_is_running,
+    request_transcribe_stop,
     transcribe_archive,
 )
 from sermonbot.transcript import load_corrected, load_machine, working_transcript, write_exports
@@ -119,6 +121,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--second-pass",
         action="store_true",
         help="Run the same model and settings again and save transcript.machine.pass2.json",
+    )
+    transcribe.add_argument(
+        "--stop",
+        action="store_true",
+        help="Ask a running transcription pass to finish the current sermon, then stop",
     )
     archive_arg(transcribe)
 
@@ -290,6 +297,21 @@ def _download_summary(results: list[dict]) -> str:
 def cmd_transcribe(args: argparse.Namespace) -> int:
     device = None if args.device == "auto" else args.device
     pass_number = 2 if getattr(args, "second_pass", False) else 1
+    if getattr(args, "stop", False):
+        if args.sermon_id:
+            print("Pass --stop without a sermon id.", file=sys.stderr)
+            return 1
+        if not pass_is_running(args.archive, pass_number):
+            label = "second-pass" if pass_number == 2 else "first-pass"
+            print(f"No {label} transcription is running.", file=sys.stderr)
+            return 1
+        request_transcribe_stop(args.archive, pass_number)
+        print(
+            f"Stop requested for pass {pass_number}. "
+            "The current sermon will finish, then transcription will stop.",
+            flush=True,
+        )
+        return 0
     batch = transcribe_archive(
         args.archive,
         args.sermon_id,
@@ -302,7 +324,7 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
         pass_number=pass_number,
     )
     results = batch.results
-    if not results and not batch.failures:
+    if not results and not batch.failures and not batch.stopped:
         print("No sermons to transcribe.", flush=True)
         return 1
     label = "Second-pass transcribed" if getattr(args, "second_pass", False) else "Transcribed"
@@ -315,6 +337,11 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
             diffs = diff_archive(args.archive, None if batch.failures else args.sermon_id)
         for item in diffs:
             print(f"Wrote {item['difference_count']} difference(s) for {item['id']}", flush=True)
+    if batch.stopped:
+        print(
+            f"Transcription pass {pass_number} stopped after the current sermon.",
+            flush=True,
+        )
     if batch.failures:
         print(batch_summary_message(pass_number, len(results), batch.failures), flush=True)
         for item in batch.failures:

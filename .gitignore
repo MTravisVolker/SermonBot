@@ -13,6 +13,8 @@ archive/sermons/
 archive/transcribe.status.json
 archive/transcribe.status.pass1.json
 archive/transcribe.status.pass2.json
+archive/transcribe.stop.pass1
+archive/transcribe.stop.pass2
 /sermons/
 *.sqlite
 .DS_Store
