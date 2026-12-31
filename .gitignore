@@ -11,6 +11,8 @@ build/
 archive/
 archive/sermons/
 archive/transcribe.status.json
+archive/transcribe.status.pass1.json
+archive/transcribe.status.pass2.json
 /sermons/
 *.sqlite
 .DS_Store
