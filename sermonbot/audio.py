@@ -23,7 +23,7 @@ from sermonbot.paths import (
 
 # ffmpeg is already multithreaded; keep a small cap so several sermons can
 # prepare at once without starting an unbounded number of ffmpeg processes.
-PREPARE_CONCURRENCY = 3
+PREPARE_CONCURRENCY = 6
 _PREPARE_POOL_STOP = object()
 
 HIGHPASS_HZ = 80
