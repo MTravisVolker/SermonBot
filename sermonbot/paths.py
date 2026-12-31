@@ -28,6 +28,8 @@ SELECTION_FILE = "selection.json"
 TRANSCRIBE_STATUS = "transcribe.status.json"
 TRANSCRIBE_STATUS_PASS1 = "transcribe.status.pass1.json"
 TRANSCRIBE_STATUS_PASS2 = "transcribe.status.pass2.json"
+TRANSCRIBE_STOP_PASS1 = "transcribe.stop.pass1"
+TRANSCRIBE_STOP_PASS2 = "transcribe.stop.pass2"
 SERMONS_DIR = "sermons"
 
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")

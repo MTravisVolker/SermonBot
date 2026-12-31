@@ -150,6 +150,15 @@ sermonbot transcribe --second-pass --device cuda
 
 The CPU command transcribes every prepared sermon that does not already have a first machine transcript. The CUDA second-pass command transcribes every sermon that already has a first transcript and still needs a second pass. Start the CPU command first. While that first-pass command is still running, the second-pass command waits and keeps checking for sermons that just received a first transcript.
 
+To stop a running transcription after the current sermon finishes, press Ctrl+C once in that terminal, or from another terminal:
+
+```bash
+sermonbot transcribe --stop
+sermonbot transcribe --stop --second-pass
+```
+
+The current sermon is saved, then the job exits before the next sermon starts. Press Ctrl+C a second time to abort immediately. `--stop` applies only to the named pass, so a first-pass stop leaves a second-pass job running.
+
 The second pass reuses the model, language, VAD, and word-timestamp settings stored on the first transcript. With `--device auto` (the default), it also reuses the first transcript's device and compute type. With an explicit device, for example `sermonbot transcribe --second-pass --device cuda`, the second pass runs on that device even when the first transcript was made on the CPU. If you pass `--compute-type` as well, SermonBot uses that; otherwise CUDA second passes default to `float16`. After the second pass, SermonBot writes a difference list so you can review only the spans that disagree:
 
 ```bash
