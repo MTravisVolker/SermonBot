@@ -122,7 +122,7 @@ Transcribe with Whisper `large-v3`, English, word timestamps, word probability, 
 sermonbot transcribe --device cuda
 ```
 
-On a machine without a usable GPU, use `--device cpu`. The first transcription downloads the model, which is a few gigabytes.
+On a machine without a usable GPU, use `--device cpu`. CPU transcription uses 12 Whisper threads by default. Pass `--cpu-threads` to change that, for example `sermonbot transcribe --device cpu --cpu-threads 16`. A CUDA run ignores `--cpu-threads`. The first transcription downloads the model, which is a few gigabytes.
 
 You can also run the three steps together. `process` and `channel` both download, prepare, and run the first transcription. Sermons already in the archive are skipped at download time; prepare and the first transcription still run for archive items that need them, and skip work that is already done:
 

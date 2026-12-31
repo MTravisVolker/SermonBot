@@ -27,6 +27,7 @@ from sermonbot.selection import list_available_videos, load_selection_file, save
 from sermonbot.trim import TrimError
 from sermonbot.report import ReportError, load_report, render_report_markdown, report_archive
 from sermonbot.transcribe import (
+    CPU_WHISPER_THREADS,
     DEFAULT_LANGUAGE,
     DEFAULT_MODEL,
     TranscribeError,
@@ -43,6 +44,16 @@ def archive_arg(parser: argparse.ArgumentParser) -> None:
         default=default_archive(),
         help="Archive directory (default: ./archive)",
     )
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -97,6 +108,12 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe.add_argument("--language", default=DEFAULT_LANGUAGE, help="Language code (default: en)")
     transcribe.add_argument("--device", default="auto", help="cuda, cpu, or auto")
     transcribe.add_argument("--compute-type", default=None, help="Override CTranslate2 compute type")
+    transcribe.add_argument(
+        "--cpu-threads",
+        type=_positive_int,
+        default=CPU_WHISPER_THREADS,
+        help="Whisper CPU threads when the resolved device is cpu (default: 12)",
+    )
     transcribe.add_argument("--force", action="store_true", help="Replace an existing machine transcript")
     transcribe.add_argument(
         "--second-pass",
@@ -280,6 +297,7 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
         language=args.language,
         device=device,
         compute_type=args.compute_type,
+        cpu_threads=args.cpu_threads,
         force=args.force,
         pass_number=pass_number,
     )
