@@ -37,6 +37,8 @@ DEFAULT_MODEL = "large-v3"
 DEFAULT_LANGUAGE = "en"
 CPU_WHISPER_THREADS = 12
 STATUS_STALE_SECONDS = 120
+STATUS_IO_ATTEMPTS = 8
+STATUS_IO_RETRY_SECONDS = 0.05
 TRANSCRIBE_MAX_ATTEMPTS = 3
 
 ProgressFn = Callable[[float, float | None], None]
@@ -299,6 +301,20 @@ def idle_status() -> dict[str, Any]:
     }
 
 
+def _retry_status_io(action: Callable[[], Any]) -> Any:
+    last_error: OSError | None = None
+    for attempt in range(STATUS_IO_ATTEMPTS):
+        try:
+            return action()
+        except OSError as exc:
+            last_error = exc
+            if attempt + 1 >= STATUS_IO_ATTEMPTS:
+                break
+            time.sleep(STATUS_IO_RETRY_SECONDS)
+    assert last_error is not None
+    raise last_error
+
+
 def write_transcribe_status(archive: Path, payload: dict[str, Any]) -> dict[str, Any]:
     record = dict(payload)
     record["updated_at"] = utc_now_iso()
@@ -306,8 +322,13 @@ def write_transcribe_status(archive: Path, payload: dict[str, Any]) -> dict[str,
     path = status_path(archive, pass_number)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    text = json.dumps(record, indent=2, ensure_ascii=False) + "\n"
+
+    def _write() -> None:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+
+    _retry_status_io(_write)
     return record
 
 
@@ -336,15 +357,37 @@ def status_is_stale(payload: dict[str, Any], *, now: datetime | None = None, max
     return (current - updated).total_seconds() > max_age
 
 
+def _read_status_text(path: Path) -> str | None:
+    missing_tries = 0
+    last_error: OSError | None = None
+    for attempt in range(STATUS_IO_ATTEMPTS):
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            missing_tries += 1
+            if missing_tries >= 2:
+                return None
+            time.sleep(STATUS_IO_RETRY_SECONDS)
+        except OSError as exc:
+            last_error = exc
+            if attempt + 1 >= STATUS_IO_ATTEMPTS:
+                break
+            time.sleep(STATUS_IO_RETRY_SECONDS)
+    if last_error is not None:
+        raise last_error
+    return None
+
+
 def _read_one_transcribe_status_file(
     path: Path,
     *,
     now: datetime | None = None,
 ) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        text = _read_status_text(path)
+        if text is None:
+            return None
+        payload = json.loads(text)
     except (OSError, UnicodeError, json.JSONDecodeError):
         return None
     if not isinstance(payload, dict):
@@ -829,7 +872,13 @@ def transcribe_archive(
     def publish_status(payload: dict[str, Any]) -> dict[str, Any]:
         nonlocal latest_status
         with status_lock:
-            saved = write_transcribe_status(archive, payload)
+            try:
+                saved = write_transcribe_status(archive, payload)
+            except OSError as exc:
+                saved = dict(payload)
+                saved["updated_at"] = utc_now_iso()
+                if verbose:
+                    _print(f"Could not update transcription status: {exc}")
             latest_status = dict(saved)
             return saved
 
@@ -850,7 +899,11 @@ def transcribe_archive(
                 continue
             with status_lock:
                 if latest_status.get("status") == "running":
-                    write_transcribe_status(archive, latest_status)
+                    try:
+                        write_transcribe_status(archive, latest_status)
+                    except OSError as exc:
+                        if verbose:
+                            _print(f"Could not update transcription status: {exc}")
 
     heartbeat_thread = threading.Thread(
         target=heartbeat,
