@@ -90,19 +90,23 @@ def test_prepare_archive_overlaps_at_least_two_prepares(archive: Path, monkeypat
 
 
 def test_prepare_archive_keeps_a_small_concurrency_bound(archive: Path, monkeypatch) -> None:
-    ids = _sermon_ids(6)
+    ids = _sermon_ids(8)
     for index, video_id in enumerate(ids):
         add_sermon(archive, video_id=video_id, title=f"Sermon {index}", upload_date=f"2026-04-{10 + index:02d}")
 
     active = 0
     max_active = 0
     lock = threading.Lock()
+    filled = threading.Event()
 
     def counting_prepare(folder: Path, *, force: bool = False):
         nonlocal active, max_active
         with lock:
             active += 1
             max_active = max(max_active, active)
+            if active >= 6:
+                filled.set()
+        assert filled.wait(5), "fewer than 6 prepares ran at once"
         time.sleep(0.15)
         play = folder / AUDIO_PLAY
         asr = folder / AUDIO_ASR
@@ -114,6 +118,7 @@ def test_prepare_archive_keeps_a_small_concurrency_bound(archive: Path, monkeypa
 
     monkeypatch.setattr("sermonbot.audio.prepare_folder", counting_prepare)
     results = prepare_archive(archive)
-    assert len(results) == 6
-    assert max_active >= 2
+    assert len(results) == 8
+    assert max_active >= 6
+    assert max_active <= 6
     assert max_active <= PREPARE_CONCURRENCY
