@@ -747,17 +747,33 @@ function transcribeBannerText(status) {
   return `Transcribing ${index}/${total}  ${title}, ${formatClock(status.audio_position)} / ${formatClock(status.duration)}, pass ${pass}`;
 }
 
+function editorTranscribeRun(status) {
+  if (!status || status.status !== "running") {
+    return null;
+  }
+  if (status.passes) {
+    for (const key of ["1", "2"]) {
+      const run = status.passes[key];
+      if (run && run.status === "running" && run.sermon_id === sermonId) {
+        return run;
+      }
+    }
+    return null;
+  }
+  return status.sermon_id === sermonId ? status : null;
+}
+
 function renderEditorTranscribeBanner(status) {
   if (!transcribeBannerEl) {
     return;
   }
-  const running = status && status.status === "running" && status.sermon_id === sermonId;
-  if (!running) {
+  const run = editorTranscribeRun(status);
+  if (!run) {
     transcribeBannerEl.textContent = "";
     transcribeBannerEl.classList.add("hidden");
     return;
   }
-  transcribeBannerEl.textContent = transcribeBannerText(status);
+  transcribeBannerEl.textContent = transcribeBannerText(run);
   transcribeBannerEl.classList.remove("hidden");
 }
 

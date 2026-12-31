@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -13,7 +14,13 @@ from typing import Any, Callable
 
 from sermonbot.audio import iter_sermon_folders
 from sermonbot.catalog import get_sermon, refresh_from_folder
-from sermonbot.paths import AUDIO_ASR, SOURCE_INFO, TRANSCRIBE_STATUS
+from sermonbot.paths import (
+    AUDIO_ASR,
+    SOURCE_INFO,
+    TRANSCRIBE_STATUS,
+    TRANSCRIBE_STATUS_PASS1,
+    TRANSCRIBE_STATUS_PASS2,
+)
 from sermonbot.transcript import (
     build_machine_transcript,
     load_machine,
@@ -196,8 +203,29 @@ def utc_now_iso(moment: datetime | None = None) -> str:
     return value.replace(microsecond=0).isoformat()
 
 
-def status_path(archive: Path) -> Path:
+def status_path(archive: Path, pass_number: int = 1) -> Path:
+    if pass_number == 2:
+        return Path(archive) / TRANSCRIBE_STATUS_PASS2
+    return Path(archive) / TRANSCRIBE_STATUS_PASS1
+
+
+def _legacy_status_path(archive: Path) -> Path:
     return Path(archive) / TRANSCRIBE_STATUS
+
+
+def resolve_pass2_runtime(
+    device: str | None,
+    compute_type: str | None,
+    saved: dict[str, Any],
+) -> tuple[str, str]:
+    """Choose device and compute type for a second transcription pass."""
+    if device is None:
+        resolved_device = detect_device(saved.get("device"))
+        resolved_compute = compute_type_for(resolved_device, saved.get("compute_type") or compute_type)
+    else:
+        resolved_device = detect_device(device)
+        resolved_compute = compute_type_for(resolved_device, compute_type)
+    return resolved_device, resolved_compute
 
 
 def idle_status() -> dict[str, Any]:
@@ -220,7 +248,8 @@ def idle_status() -> dict[str, Any]:
 def write_transcribe_status(archive: Path, payload: dict[str, Any]) -> dict[str, Any]:
     record = dict(payload)
     record["updated_at"] = utc_now_iso()
-    path = status_path(archive)
+    pass_number = int(record.get("pass_number") or 1)
+    path = status_path(archive, pass_number)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -253,21 +282,76 @@ def status_is_stale(payload: dict[str, Any], *, now: datetime | None = None, max
     return (current - updated).total_seconds() > max_age
 
 
-def read_transcribe_status(archive: Path, *, now: datetime | None = None) -> dict[str, Any]:
-    path = status_path(archive)
+def _read_one_transcribe_status_file(
+    path: Path,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
     if not path.is_file():
-        return idle_status()
+        return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
-        return idle_status()
+        return None
     if not isinstance(payload, dict):
-        return idle_status()
+        return None
     if status_is_stale(payload, now=now):
-        idle = idle_status()
-        idle["last_message"] = "No transcription is running."
-        return idle
+        return None
     return payload
+
+
+def read_pass_transcribe_status(
+    archive: Path,
+    pass_number: int,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    payload = _read_one_transcribe_status_file(status_path(archive, pass_number), now=now)
+    if payload is not None:
+        return payload
+    if pass_number == 1:
+        legacy = _read_one_transcribe_status_file(_legacy_status_path(archive), now=now)
+        if legacy is not None:
+            return legacy
+    idle = idle_status()
+    idle["pass_number"] = pass_number
+    return idle
+
+
+def first_pass_is_running(archive: Path, *, now: datetime | None = None) -> bool:
+    return read_pass_transcribe_status(archive, 1, now=now).get("status") == "running"
+
+
+def read_transcribe_status(archive: Path, *, now: datetime | None = None) -> dict[str, Any]:
+    first = read_pass_transcribe_status(archive, 1, now=now)
+    second = read_pass_transcribe_status(archive, 2, now=now)
+    first_running = first.get("status") == "running"
+    second_running = second.get("status") == "running"
+    if first_running and second_running:
+        return {
+            "status": "running",
+            "passes": {"1": first, "2": second},
+        }
+    if first_running:
+        return first
+    if second_running:
+        return second
+    # Neither pass is running; surface the most recently updated terminal state if any.
+    candidates = [first, second]
+    recent: dict[str, Any] | None = None
+    recent_at: datetime | None = None
+    for item in candidates:
+        if item.get("status") in {"idle", None}:
+            continue
+        updated = _parse_updated_at(item.get("updated_at"))
+        if recent is None or (updated is not None and (recent_at is None or updated > recent_at)):
+            recent = item
+            recent_at = updated
+    if recent is not None:
+        return recent
+    idle = idle_status()
+    idle["last_message"] = "No transcription is running."
+    return idle
 
 
 def _print(message: str, *, end: str = "\n") -> None:
@@ -420,8 +504,7 @@ def transcribe_folder(
         saved = transcription_settings(first)
         model_name = str(saved.get("model") or first.get("model") or model_name)
         language = str(saved.get("language") or first.get("language") or language)
-        device = saved.get("device") or device
-        compute_type = saved.get("compute_type") or compute_type
+        device, compute_type = resolve_pass2_runtime(device, compute_type, saved)
     asr = folder / AUDIO_ASR
     if not asr.is_file():
         raise FileNotFoundError(f"Missing {AUDIO_ASR} in {folder}. Run prepare first.")
@@ -540,6 +623,32 @@ def _banner_message(
     )
 
 
+def _folders_needing_pass(
+    archive: Path,
+    sermon_id: str | None,
+    pass_number: int,
+    force: bool,
+    *,
+    verbose: bool,
+) -> list[Path]:
+    folders: list[Path] = []
+    for folder in iter_sermon_folders(archive, sermon_id):
+        if pass_number == 2 and load_machine(folder) is None:
+            if sermon_id:
+                video_id, title, _info = sermon_identity(folder)
+                skip_message = (
+                    f"Skipping {title} ({video_id}), pass {pass_number}: "
+                    f"No first machine transcript in {folder}. "
+                    "Run the first transcription before the second pass."
+                )
+                if verbose:
+                    _print(skip_message)
+            continue
+        if _pass_needed(folder, pass_number, force):
+            folders.append(folder)
+    return folders
+
+
 def transcribe_archive(
     archive: Path,
     sermon_id: str | None = None,
@@ -557,28 +666,37 @@ def transcribe_archive(
     shared_model = None
     resolved_device = detect_device(device)
     resolved_compute = compute_type_for(resolved_device, compute_type)
-    planned: list[tuple[Path, bool]] = []
+    rescan_second_pass = pass_number == 2 and sermon_id is None
+    status_lock = threading.Lock()
+    latest_status: dict[str, Any] = {}
+    stop_heartbeat = threading.Event()
+
+    def publish_status(payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal latest_status
+        with status_lock:
+            saved = write_transcribe_status(archive, payload)
+            latest_status = dict(saved)
+            return saved
+
+    def heartbeat() -> None:
+        while not stop_heartbeat.wait(20):
+            with status_lock:
+                if latest_status.get("status") == "running":
+                    write_transcribe_status(archive, latest_status)
+
+    heartbeat_thread = threading.Thread(
+        target=heartbeat,
+        name=f"transcribe-status-pass{pass_number}",
+        daemon=True,
+    )
     try:
-        for folder in iter_sermon_folders(archive, sermon_id):
-            if pass_number == 2 and load_machine(folder) is None:
-                video_id, title, _info = sermon_identity(folder)
-                skip_message = (
-                    f"Skipping {title} ({video_id}), pass {pass_number}: "
-                    f"No first machine transcript in {folder}. "
-                    "Run the first transcription before the second pass."
-                )
-                if verbose:
-                    _print(skip_message)
-                continue
-            planned.append((folder, _pass_needed(folder, pass_number, force)))
-        need_total = sum(1 for _, needed in planned if needed)
+        need_total = len(_folders_needing_pass(archive, sermon_id, pass_number, force, verbose=verbose))
         start_message = (
             f"Transcribing {need_total} sermon(s) with {model_name} on {resolved_device}, pass {pass_number}"
         )
         if verbose:
             _print(start_message)
-        write_transcribe_status(
-            archive,
+        publish_status(
             {
                 "status": "running",
                 "pass_number": pass_number,
@@ -593,7 +711,9 @@ def transcribe_archive(
                 "last_message": start_message,
             },
         )
+        heartbeat_thread.start()
         current_index = 0
+        attempted: set[Path] = set()
         last_printed_second: int | None = None
         tty = sys.stdout.isatty()
 
@@ -601,46 +721,223 @@ def transcribe_archive(
             if verbose:
                 _print(message)
 
-        for folder, needed in planned:
+        def resolve_folder_runtime(folder: Path) -> tuple[str, str, str, str]:
             folder_model = model_name
             folder_language = language
             folder_device = resolved_device
             folder_compute = resolved_compute
             if pass_number == 2:
                 first = load_machine(folder)
-                if first is None:
-                    continue
+                assert first is not None
                 saved = transcription_settings(first)
                 folder_model = str(saved.get("model") or first.get("model") or model_name)
                 folder_language = str(saved.get("language") or first.get("language") or language)
-                folder_device = detect_device(saved.get("device") or device)
-                folder_compute = compute_type_for(folder_device, saved.get("compute_type") or compute_type)
-            video_id, title, info = sermon_identity(folder)
-            duration = sermon_duration(archive, folder, info)
-            if not needed:
-                skip_kind = "second-pass transcript" if pass_number == 2 else "transcript"
-                skip_message = f"Skipped {title} ({video_id}), already has {skip_kind}, pass {pass_number}"
-                if verbose:
-                    _print(skip_message)
-                write_transcribe_status(
-                    archive,
-                    {
-                        "status": "running",
-                        "pass_number": pass_number,
-                        "model": folder_model,
-                        "device": folder_device,
-                        "sermon_id": video_id,
-                        "title": title,
-                        "index": current_index,
-                        "total": need_total,
-                        "audio_position": None,
-                        "duration": duration,
-                        "last_message": skip_message,
-                    },
+                folder_device, folder_compute = resolve_pass2_runtime(device, compute_type, saved)
+            return folder_model, folder_language, folder_device, folder_compute
+
+        while True:
+            if pass_number == 1:
+                pending = list(iter_sermon_folders(archive, sermon_id))
+            else:
+                pending = [
+                    folder
+                    for folder in _folders_needing_pass(
+                        archive,
+                        sermon_id,
+                        pass_number,
+                        force,
+                        verbose=verbose and current_index == 0,
+                    )
+                    if folder not in attempted
+                ]
+            if pass_number == 2:
+                need_total = max(need_total, current_index + len(pending))
+            if not pending:
+                if rescan_second_pass and first_pass_is_running(archive):
+                    wait_message = "Waiting for the first transcription pass to finish the next sermon"
+                    if verbose and latest_status.get("last_message") != wait_message:
+                        _print(wait_message)
+                    publish_status(
+                        {
+                            "status": "running",
+                            "pass_number": pass_number,
+                            "model": model_name,
+                            "device": resolved_device,
+                            "sermon_id": None,
+                            "title": None,
+                            "index": current_index,
+                            "total": need_total,
+                            "audio_position": None,
+                            "duration": None,
+                            "last_message": wait_message,
+                        },
+                    )
+                    time.sleep(1)
+                    continue
+                break
+
+            for folder in pending:
+                if folder in attempted:
+                    continue
+                if pass_number == 2 and load_machine(folder) is None:
+                    continue
+                folder_model, folder_language, folder_device, folder_compute = resolve_folder_runtime(folder)
+                video_id, title, info = sermon_identity(folder)
+                duration = sermon_duration(archive, folder, info)
+                needed = _pass_needed(folder, pass_number, force)
+                if pass_number == 2 and not needed:
+                    continue
+                if not needed:
+                    skip_kind = "second-pass transcript" if pass_number == 2 else "transcript"
+                    skip_message = (
+                        f"Skipped {title} ({video_id}), already has {skip_kind}, pass {pass_number}"
+                    )
+                    if verbose:
+                        _print(skip_message)
+                    publish_status(
+                        {
+                            "status": "running",
+                            "pass_number": pass_number,
+                            "model": folder_model,
+                            "device": folder_device,
+                            "sermon_id": video_id,
+                            "title": title,
+                            "index": current_index,
+                            "total": need_total,
+                            "audio_position": None,
+                            "duration": duration,
+                            "last_message": skip_message,
+                        },
+                    )
+                    try:
+                        transcript = transcribe_folder(
+                            folder,
+                            model_name=folder_model,
+                            language=folder_language,
+                            device=folder_device,
+                            compute_type=folder_compute,
+                            force=force,
+                            model=shared_model,
+                            transcribe_fn=transcribe_fn,
+                            pass_number=pass_number,
+                        )
+                        batch.results.append(_result_row(archive, folder, transcript, info))
+                    except Exception as exc:
+                        fail_message = f"Skipping {title} ({video_id}), pass {pass_number}: {exc}"
+                        if verbose:
+                            _print(fail_message)
+                        publish_status(
+                            {
+                                "status": "running",
+                                "pass_number": pass_number,
+                                "model": folder_model,
+                                "device": folder_device,
+                                "sermon_id": video_id,
+                                "title": title,
+                                "index": current_index,
+                                "total": need_total,
+                                "audio_position": None,
+                                "duration": duration,
+                                "last_message": fail_message,
+                            },
+                        )
+                        batch.failures.append(
+                            {
+                                "id": video_id,
+                                "title": title,
+                                "folder": str(folder),
+                                "error": str(exc),
+                                "pass_number": pass_number,
+                                "attempts": 1,
+                                "retryable": is_retryable_transcribe_error(exc),
+                            }
+                        )
+                    attempted.add(folder)
+                    continue
+
+                if not _pass_needed(folder, pass_number, force):
+                    attempted.add(folder)
+                    continue
+
+                current_index += 1
+                last_printed_second = None
+                start_line = (
+                    f"Transcribing {current_index}/{need_total}  {title} ({video_id}), "
+                    f"{format_clock(duration)}, pass {pass_number}"
                 )
+                if verbose:
+                    _print(start_line)
+                banner = _banner_message(
+                    index=current_index,
+                    total=need_total,
+                    title=title,
+                    audio_position=0.0,
+                    duration=duration,
+                    pass_number=pass_number,
+                )
+                status_base = {
+                    "status": "running",
+                    "pass_number": pass_number,
+                    "model": folder_model,
+                    "device": folder_device,
+                    "sermon_id": video_id,
+                    "title": title,
+                    "index": current_index,
+                    "total": need_total,
+                    "audio_position": 0.0,
+                    "duration": duration,
+                    "last_message": banner,
+                }
+                publish_status(status_base)
+
+                def on_progress(position: float, reported_duration: float | None, *, _base=status_base) -> None:
+                    nonlocal last_printed_second
+                    live_duration = reported_duration if reported_duration is not None else _base.get("duration")
+                    progress_line = f"{format_clock(position)} / {format_clock(live_duration)}"
+                    second = int(position)
+                    if verbose and second != last_printed_second:
+                        if tty:
+                            _print(progress_line, end="\r")
+                        else:
+                            _print(progress_line)
+                        last_printed_second = second
+                    payload = dict(_base)
+                    payload["audio_position"] = float(position)
+                    payload["duration"] = live_duration
+                    payload["last_message"] = _banner_message(
+                        index=int(_base["index"]),
+                        total=int(_base["total"]),
+                        title=str(_base["title"]),
+                        audio_position=float(position),
+                        duration=live_duration if isinstance(live_duration, (int, float)) else None,
+                        pass_number=pass_number,
+                    )
+                    publish_status(payload)
+
+                def on_retry(
+                    next_attempt: int,
+                    max_attempts: int,
+                    exc: BaseException,
+                    *,
+                    _base=status_base,
+                ) -> None:
+                    retry_message = (
+                        f"Retrying {_base['title']} ({_base['sermon_id']}), "
+                        f"attempt {next_attempt} of {max_attempts}, pass {pass_number}: {exc}"
+                    )
+                    payload = dict(_base)
+                    payload["last_message"] = retry_message
+                    publish_status(payload)
+
+                if transcribe_fn is None:
+                    if shared_model is None:
+                        shared_model = load_model(folder_model, folder_device, folder_compute)
+                started = time.monotonic()
                 try:
-                    transcript = transcribe_folder(
+                    transcript = transcribe_folder_with_retries(
                         folder,
+                        title=title,
+                        video_id=video_id,
                         model_name=folder_model,
                         language=folder_language,
                         device=folder_device,
@@ -649,14 +946,15 @@ def transcribe_archive(
                         model=shared_model,
                         transcribe_fn=transcribe_fn,
                         pass_number=pass_number,
+                        on_progress=on_progress,
+                        log=log_line,
+                        on_retry=on_retry,
                     )
-                    batch.results.append(_result_row(archive, folder, transcript, info))
                 except Exception as exc:
+                    if verbose and tty:
+                        _print("")
                     fail_message = f"Skipping {title} ({video_id}), pass {pass_number}: {exc}"
-                    if verbose:
-                        _print(fail_message)
-                    write_transcribe_status(
-                        archive,
+                    publish_status(
                         {
                             "status": "running",
                             "pass_number": pass_number,
@@ -678,109 +976,22 @@ def transcribe_archive(
                             "folder": str(folder),
                             "error": str(exc),
                             "pass_number": pass_number,
-                            "attempts": 1,
+                            "attempts": TRANSCRIBE_MAX_ATTEMPTS if is_retryable_transcribe_error(exc) else 1,
                             "retryable": is_retryable_transcribe_error(exc),
                         }
                     )
-                continue
-
-            current_index += 1
-            last_printed_second = None
-            start_line = (
-                f"Transcribing {current_index}/{need_total}  {title} ({video_id}), "
-                f"{format_clock(duration)}, pass {pass_number}"
-            )
-            if verbose:
-                _print(start_line)
-            banner = _banner_message(
-                index=current_index,
-                total=need_total,
-                title=title,
-                audio_position=0.0,
-                duration=duration,
-                pass_number=pass_number,
-            )
-            status_base = {
-                "status": "running",
-                "pass_number": pass_number,
-                "model": folder_model,
-                "device": folder_device,
-                "sermon_id": video_id,
-                "title": title,
-                "index": current_index,
-                "total": need_total,
-                "audio_position": 0.0,
-                "duration": duration,
-                "last_message": banner,
-            }
-            write_transcribe_status(archive, status_base)
-
-            def on_progress(position: float, reported_duration: float | None, *, _base=status_base) -> None:
-                nonlocal last_printed_second
-                live_duration = reported_duration if reported_duration is not None else _base.get("duration")
-                progress_line = f"{format_clock(position)} / {format_clock(live_duration)}"
-                second = int(position)
-                if verbose and second != last_printed_second:
-                    if tty:
-                        _print(progress_line, end="\r")
-                    else:
-                        _print(progress_line)
-                    last_printed_second = second
-                payload = dict(_base)
-                payload["audio_position"] = float(position)
-                payload["duration"] = live_duration
-                payload["last_message"] = _banner_message(
-                    index=int(_base["index"]),
-                    total=int(_base["total"]),
-                    title=str(_base["title"]),
-                    audio_position=float(position),
-                    duration=live_duration if isinstance(live_duration, (int, float)) else None,
-                    pass_number=pass_number,
-                )
-                write_transcribe_status(archive, payload)
-
-            def on_retry(
-                next_attempt: int,
-                max_attempts: int,
-                exc: BaseException,
-                *,
-                _base=status_base,
-            ) -> None:
-                retry_message = (
-                    f"Retrying {_base['title']} ({_base['sermon_id']}), "
-                    f"attempt {next_attempt} of {max_attempts}, pass {pass_number}: {exc}"
-                )
-                payload = dict(_base)
-                payload["last_message"] = retry_message
-                write_transcribe_status(archive, payload)
-
-            if transcribe_fn is None:
-                if shared_model is None:
-                    shared_model = load_model(folder_model, folder_device, folder_compute)
-            started = time.monotonic()
-            try:
-                transcript = transcribe_folder_with_retries(
-                    folder,
-                    title=title,
-                    video_id=video_id,
-                    model_name=folder_model,
-                    language=folder_language,
-                    device=folder_device,
-                    compute_type=folder_compute,
-                    force=force,
-                    model=shared_model,
-                    transcribe_fn=transcribe_fn,
-                    pass_number=pass_number,
-                    on_progress=on_progress,
-                    log=log_line,
-                    on_retry=on_retry,
-                )
-            except Exception as exc:
+                    attempted.add(folder)
+                    continue
+                elapsed = time.monotonic() - started
                 if verbose and tty:
                     _print("")
-                fail_message = f"Skipping {title} ({video_id}), pass {pass_number}: {exc}"
-                write_transcribe_status(
-                    archive,
+                segment_count = len(transcript.get("segments") or [])
+                finish_message = (
+                    f"Finished {title} ({video_id}): {segment_count} segments in {elapsed:.1f}s"
+                )
+                if verbose:
+                    _print(finish_message)
+                publish_status(
                     {
                         "status": "running",
                         "pass_number": pass_number,
@@ -790,54 +1001,23 @@ def transcribe_archive(
                         "title": title,
                         "index": current_index,
                         "total": need_total,
-                        "audio_position": None,
-                        "duration": duration,
-                        "last_message": fail_message,
+                        "audio_position": transcript.get("duration") or duration,
+                        "duration": transcript.get("duration") or duration,
+                        "last_message": finish_message,
                     },
                 )
-                batch.failures.append(
-                    {
-                        "id": video_id,
-                        "title": title,
-                        "folder": str(folder),
-                        "error": str(exc),
-                        "pass_number": pass_number,
-                        "attempts": TRANSCRIBE_MAX_ATTEMPTS if is_retryable_transcribe_error(exc) else 1,
-                        "retryable": is_retryable_transcribe_error(exc),
-                    }
-                )
-                continue
-            elapsed = time.monotonic() - started
-            if verbose and tty:
-                _print("")
-            segment_count = len(transcript.get("segments") or [])
-            finish_message = (
-                f"Finished {title} ({video_id}): {segment_count} segments in {elapsed:.1f}s"
-            )
-            if verbose:
-                _print(finish_message)
-            write_transcribe_status(
-                archive,
-                {
-                    "status": "running",
-                    "pass_number": pass_number,
-                    "model": folder_model,
-                    "device": folder_device,
-                    "sermon_id": video_id,
-                    "title": title,
-                    "index": current_index,
-                    "total": need_total,
-                    "audio_position": transcript.get("duration") or duration,
-                    "duration": transcript.get("duration") or duration,
-                    "last_message": finish_message,
-                },
-            )
-            batch.results.append(_result_row(archive, folder, transcript, info))
+                batch.results.append(_result_row(archive, folder, transcript, info))
+                attempted.add(folder)
+
+            if pass_number == 1 or not rescan_second_pass:
+                break
+        stop_heartbeat.set()
+        if heartbeat_thread.is_alive():
+            heartbeat_thread.join(timeout=1)
         done_message = batch_summary_message(pass_number, len(batch.results), batch.failures)
         if verbose:
             _print(done_message)
-        write_transcribe_status(
-            archive,
+        publish_status(
             {
                 "status": "error" if batch.failures else "done",
                 "pass_number": pass_number,
@@ -853,8 +1033,10 @@ def transcribe_archive(
             },
         )
     except Exception as exc:
-        write_transcribe_status(
-            archive,
+        stop_heartbeat.set()
+        if heartbeat_thread.is_alive():
+            heartbeat_thread.join(timeout=1)
+        publish_status(
             {
                 "status": "error",
                 "pass_number": pass_number,
@@ -870,6 +1052,10 @@ def transcribe_archive(
             },
         )
         raise
+    finally:
+        stop_heartbeat.set()
+        if heartbeat_thread.is_alive():
+            heartbeat_thread.join(timeout=1)
     return batch
 
 

@@ -31,11 +31,25 @@ function transcribeBannerText(status) {
   return `Transcribing ${index}/${total}  ${title}, ${formatClock(status.audio_position)} / ${formatClock(status.duration)}, pass ${pass}`;
 }
 
+function activeTranscribeRuns(status) {
+  if (!status || status.status !== "running") {
+    return [];
+  }
+  if (status.passes) {
+    return [status.passes["1"], status.passes["2"]].filter((item) => item && item.status === "running");
+  }
+  return [status];
+}
+
 function applyTranscribeMarks() {
-  const running = transcribeStatus && transcribeStatus.status === "running";
-  const currentId = running ? transcribeStatus.sermon_id : null;
+  const activeIds = new Set();
+  for (const run of activeTranscribeRuns(transcribeStatus)) {
+    if (run.sermon_id) {
+      activeIds.add(run.sermon_id);
+    }
+  }
   for (const item of resultsEl.querySelectorAll("li")) {
-    item.classList.toggle("transcribing", Boolean(currentId && item.dataset.sermonId === currentId));
+    item.classList.toggle("transcribing", activeIds.has(item.dataset.sermonId));
   }
 }
 
@@ -43,16 +57,17 @@ function renderTranscribeBanner() {
   if (!bannerEl) {
     return;
   }
-  const running = transcribeStatus && transcribeStatus.status === "running";
-  if (!running) {
+  const runs = activeTranscribeRuns(transcribeStatus);
+  if (!runs.length) {
     bannerEl.textContent = "";
     bannerEl.classList.add("hidden");
     applyTranscribeMarks();
     return;
   }
-  bannerEl.textContent = transcribeStatus.sermon_id
-    ? transcribeBannerText(transcribeStatus)
-    : (transcribeStatus.last_message || "Transcribing…");
+  const lines = runs.map((run) => (
+    run.sermon_id ? transcribeBannerText(run) : (run.last_message || "Transcribing…")
+  ));
+  bannerEl.textContent = lines.join("\n");
   bannerEl.classList.remove("hidden");
   applyTranscribeMarks();
 }
