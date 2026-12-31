@@ -10,12 +10,14 @@ from sermonbot.audio import prepare_folder
 from sermonbot.cli import main
 from sermonbot.editor_server import make_server
 from sermonbot.transcribe import (
+    STATUS_IO_ATTEMPTS,
     read_transcribe_status,
     status_path,
     transcribe_archive,
     write_transcribe_status,
 )
-from tests.conftest import add_sermon
+from sermonbot.transcript import load_machine
+from tests.conftest import add_sermon, sample_transcript
 from tests.test_editor import fetch, start_server
 
 
@@ -275,6 +277,95 @@ def test_skip_line_for_existing_transcript(archive: Path, capsys, monkeypatch) -
     assert "Skipped Grace and Peace (dQw4w9WgXcQ)" in output
     assert "already has transcript" in output
     assert "Transcribed dQw4w9WgXcQ" in output
+
+
+def _status_payload(**overrides: object) -> dict:
+    payload = {
+        "status": "running",
+        "pass_number": 1,
+        "model": "large-v3",
+        "device": "cpu",
+        "sermon_id": "dQw4w9WgXcQ",
+        "title": "Grace and Peace",
+        "index": 1,
+        "total": 1,
+        "audio_position": 1,
+        "duration": 4,
+        "last_message": "Transcribing",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_status_replace_retries_after_transient_permission_error(archive: Path, monkeypatch) -> None:
+    write_transcribe_status(archive, _status_payload(last_message="first"))
+    original = Path.replace
+    failures = {"left": 2}
+
+    def flaky_replace(self: Path, target: Path) -> Path:
+        if self.name.endswith(".tmp") and failures["left"]:
+            failures["left"] -= 1
+            raise PermissionError("Access is denied")
+        return original(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+    write_transcribe_status(archive, _status_payload(last_message="second"))
+    payload = json.loads(status_path(archive).read_text(encoding="utf-8"))
+    assert payload["last_message"] == "second"
+    assert failures["left"] == 0
+
+
+def test_status_replace_keeps_previous_file_after_retries_fail(archive: Path, monkeypatch) -> None:
+    write_transcribe_status(archive, _status_payload(last_message="kept"))
+    original = Path.replace
+
+    def always_denied(self: Path, target: Path) -> Path:
+        if self.name.endswith(".tmp"):
+            raise PermissionError("Access is denied")
+        return original(self, target)
+
+    monkeypatch.setattr(Path, "replace", always_denied)
+    try:
+        write_transcribe_status(archive, _status_payload(last_message="lost"))
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("exhausted status replace retries should raise")
+    payload = json.loads(status_path(archive).read_text(encoding="utf-8"))
+    assert payload["last_message"] == "kept"
+    assert STATUS_IO_ATTEMPTS >= 2
+
+
+def test_status_write_failure_does_not_fail_sermon(archive: Path, monkeypatch) -> None:
+    folder = add_sermon(archive, title="Grace and Peace")
+    prepare_folder(folder)
+    original = write_transcribe_status
+
+    def flaky_write(target_archive: Path, payload: dict) -> dict:
+        if payload.get("audio_position"):
+            raise PermissionError("Access is denied")
+        return original(target_archive, payload)
+
+    def fake_transcript(audio_path, **kwargs):
+        on_progress = kwargs.get("on_progress")
+        if on_progress:
+            on_progress(2.0, 4.0)
+            on_progress(4.0, 4.0)
+        payload = sample_transcript(kwargs["sermon_id"])
+        payload["model"] = kwargs["model_name"]
+        payload["language"] = kwargs["language"]
+        return payload
+
+    monkeypatch.setattr("sermonbot.transcribe.write_transcribe_status", flaky_write)
+    batch = transcribe_archive(
+        archive,
+        device="cpu",
+        transcribe_fn=fake_transcript,
+        verbose=False,
+    )
+    assert batch.failures == []
+    assert [item["id"] for item in batch.results] == ["dQw4w9WgXcQ"]
+    assert load_machine(folder) is not None
 
 
 def test_transcription_error_writes_status(archive: Path) -> None:
