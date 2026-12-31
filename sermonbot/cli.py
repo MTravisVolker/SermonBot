@@ -26,7 +26,13 @@ from sermonbot.paths import SOURCE_INFO, default_archive, find_sermon_folder
 from sermonbot.selection import list_available_videos, load_selection_file, save_selection
 from sermonbot.trim import TrimError
 from sermonbot.report import ReportError, load_report, render_report_markdown, report_archive
-from sermonbot.transcribe import DEFAULT_LANGUAGE, DEFAULT_MODEL, TranscribeError, transcribe_archive
+from sermonbot.transcribe import (
+    DEFAULT_LANGUAGE,
+    DEFAULT_MODEL,
+    TranscribeError,
+    batch_summary_message,
+    transcribe_archive,
+)
 from sermonbot.transcript import load_corrected, load_machine, working_transcript, write_exports
 
 
@@ -266,7 +272,8 @@ def _download_summary(results: list[dict]) -> str:
 
 def cmd_transcribe(args: argparse.Namespace) -> int:
     device = None if args.device == "auto" else args.device
-    results = transcribe_archive(
+    pass_number = 2 if getattr(args, "second_pass", False) else 1
+    batch = transcribe_archive(
         args.archive,
         args.sermon_id,
         model_name=args.model,
@@ -274,18 +281,30 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
         device=device,
         compute_type=args.compute_type,
         force=args.force,
-        pass_number=2 if getattr(args, "second_pass", False) else 1,
+        pass_number=pass_number,
     )
-    if not results:
+    results = batch.results
+    if not results and not batch.failures:
         print("No sermons to transcribe.", flush=True)
         return 1
     label = "Second-pass transcribed" if getattr(args, "second_pass", False) else "Transcribed"
     for item in results:
         print(f"{label} {item['id']} with {item['model']} ({item['segments']} segments)", flush=True)
     if getattr(args, "second_pass", False):
-        diffs = diff_archive(args.archive, args.sermon_id)
+        if args.sermon_id and not results:
+            diffs = []
+        else:
+            diffs = diff_archive(args.archive, None if batch.failures else args.sermon_id)
         for item in diffs:
             print(f"Wrote {item['difference_count']} difference(s) for {item['id']}", flush=True)
+    if batch.failures:
+        print(batch_summary_message(pass_number, len(results), batch.failures), flush=True)
+        for item in batch.failures:
+            print(
+                f"Failed {item.get('title') or item.get('id')} ({item.get('id')}): {item.get('error')}",
+                flush=True,
+            )
+        return 1
     return 0
 
 
@@ -361,13 +380,21 @@ def cmd_process(args: argparse.Namespace) -> int:
 
     print(_download_summary(results), flush=True)
     device = None if args.device == "auto" else args.device
-    transcribe_archive(
+    batch = transcribe_archive(
         args.archive,
         model_name=args.model,
         language=args.language,
         device=device,
         compute_type=args.compute_type,
     )
+    if batch.failures:
+        print(batch_summary_message(1, len(batch.results), batch.failures), flush=True)
+        for item in batch.failures:
+            print(
+                f"Failed {item.get('title') or item.get('id')} ({item.get('id')}): {item.get('error')}",
+                flush=True,
+            )
+        return 1
     print("Process complete. Start the editor with: sermonbot editor")
     return 0
 

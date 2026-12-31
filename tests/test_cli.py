@@ -7,7 +7,7 @@ import pytest
 
 from sermonbot.cli import main
 from sermonbot.paths import AUDIO_ASR, AUDIO_PLAY
-from sermonbot.transcribe import prepare_cuda_runtime
+from sermonbot.transcribe import TranscribeBatchResult, prepare_cuda_runtime
 from tests.conftest import add_sermon
 
 
@@ -88,7 +88,9 @@ def test_process_and_channel_start_prepare_before_later_download_finishes(
         transcribe_started.set()
         assert first_prepare_started.is_set()
         assert download_order == ["dQw4w9WgXcQ", "abcdefghijk"]
-        return [{"id": "dQw4w9WgXcQ", "model": "fake", "segments": 1}]
+        return TranscribeBatchResult(
+            results=[{"id": "dQw4w9WgXcQ", "model": "fake", "segments": 1}]
+        )
 
     monkeypatch.setattr("sermonbot.cli.download_url", fake_download)
     monkeypatch.setattr("sermonbot.audio.prepare_folder", overlapping_prepare)

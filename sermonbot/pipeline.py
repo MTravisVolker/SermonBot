@@ -23,7 +23,7 @@ from sermonbot.paths import (
     source_audio_path,
 )
 from sermonbot.selection import videos_from_selection
-from sermonbot.transcribe import transcribe_folder
+from sermonbot.transcribe import TRANSCRIBE_MAX_ATTEMPTS, transcribe_folder_with_retries
 from sermonbot.transcript import load_corrected, load_machine, load_pass2
 from sermonbot.trim import load_trim, trim_is_active
 
@@ -355,15 +355,33 @@ def run_machine_steps_for_folder(
         _refresh_catalog(archive, video_id, folder, duration=outputs.get("duration"))
         _notify(progress, f"Prepared {display}.", step="preparing", title=display, video_id=video_id)
 
-    if not machine_is_current(folder):
-        announce("transcribe")
-        transcript = transcribe_folder(
+    def transcribe_pass(pass_number: int, step: str) -> dict[str, Any]:
+        announce(step)
+        label = STEP_JOB_NAMES[step]
+
+        def log_attempt(message: str) -> None:
+            _notify(
+                progress,
+                message,
+                step=label,
+                title=display,
+                video_id=video_id,
+            )
+
+        return transcribe_folder_with_retries(
             folder,
+            title=display,
+            video_id=video_id,
             device=device,
             force=True,
             transcribe_fn=transcribe_fn,
-            pass_number=1,
+            pass_number=pass_number,
+            max_attempts=TRANSCRIBE_MAX_ATTEMPTS,
+            log=log_attempt,
         )
+
+    if not machine_is_current(folder):
+        transcript = transcribe_pass(1, "transcribe")
         _refresh_catalog(
             archive,
             video_id,
@@ -381,14 +399,7 @@ def run_machine_steps_for_folder(
         )
 
     if not pass2_is_current(folder):
-        announce("second_pass")
-        transcript = transcribe_folder(
-            folder,
-            device=device,
-            force=True,
-            transcribe_fn=transcribe_fn,
-            pass_number=2,
-        )
+        transcript = transcribe_pass(2, "second_pass")
         _refresh_catalog(
             archive,
             video_id,
